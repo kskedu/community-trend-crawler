@@ -107,7 +107,7 @@ community-trend-crawler/
 | 더쿠 | theqoo | ✅ | og:image |
 | SLR클럽 | slrclub | ✅ | EUC-KR, 자체 이미지 |
 | 오늘의유머 | todayhumor | ⚠️ | EUC-KR. 국내 IP 정상, GH Actions 등 해외 IP에서 403 가능 — 발생 시 source-level skipped, 전체 실패로 안 번짐 |
-| 이토랜드 | etoland | ✅ | `/hit/list` (UTF-8). 리스트 썸네일 우선, 부족 시 og:image 폴백 |
+| 이토랜드 | etoland | ✅ | `/hit/list` (UTF-8). **썸네일 저장 안 함**(2026-12-07 · Play 가족 정책: 표본에서 속옷 화보·노출 강조 이미지 · 제목 규칙은 이미지를 못 거름 · og:image 추가 요청도 없음) |
 | 82쿡 | 82cook | ✅ | best_article.php |
 | 인스티즈 | instiz | ✅ | |
 | 와고 | ygosu | ✅ | 베스트 daily |

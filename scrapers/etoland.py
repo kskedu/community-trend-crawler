@@ -11,7 +11,6 @@ from config import MAX_POSTS_PER_SITE
 logger = logging.getLogger(__name__)
 BASE_URL = "https://etoland.co.kr"
 HIT_URL = f"{BASE_URL}/hit/list"
-OG_IMAGE_LIMIT = 5
 
 
 class EtolandScraper(BaseScraper):
@@ -27,7 +26,6 @@ class EtolandScraper(BaseScraper):
             candidates = soup.select('a[href*="/hit/"][href*="/view/"]')
             logger.info(f"[etoland] /hit/list 응답 길이={len(html)}B, 후보 링크 {len(candidates)}개")
 
-            og_count = 0
             seen_urls = set()
 
             for a in candidates[:MAX_POSTS_PER_SITE * 2]:
@@ -65,29 +63,15 @@ class EtolandScraper(BaseScraper):
                 if m_up:
                     upvotes = int(m_up.group(1).replace(",", ""))
 
-                # 썸네일: 리스트 내부 img (loading=lazy 우선, hit.svg/new.svg 등 아이콘 제외)
-                image_url = None
-                for img in a.select("img"):
-                    src = img.get("src") or img.get("data-src") or ""
-                    if not src:
-                        continue
-                    if "/icon/" in src or "no_image" in src or src.endswith(".svg"):
-                        continue
-                    image_url = src
-                    break
-
-                # 리스트에 썸네일이 없으면 og:image 추가 fetch (상위 N건)
-                if not image_url and og_count < OG_IMAGE_LIMIT:
-                    og = self.fetch_og_image(url)
-                    if og and "no_image" not in og:
-                        image_url = og
-                    og_count += 1
-
+                # 썸네일은 저장하지 않는다(2026-12-07 · Play 가족 정책 · 13~15세 포함 타겟층).
+                #   이토랜드 인기글 썸네일 표본에서 속옷 화보·노출 강조 이미지가 나왔고, 제목 차단 규칙은
+                #   이미지를 거르지 못한다. 글·제목은 그대로 수집하고(제목은 trend_block_keywords 로 거른다)
+                #   앱은 사이트 기본 그림을 보여 준다. 리스트 img·og:image 추가 요청 모두 하지 않는다.
                 posts.append(Post(
                     title=title,
                     source_url=url,
                     source_site=self.site_id,
-                    image_url=image_url,
+                    image_url=None,
                     upvotes=upvotes,
                     comments=comments,
                     views=views,
