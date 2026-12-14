@@ -109,7 +109,7 @@ community-trend-crawler/
 | 오늘의유머 | todayhumor | ⚠️ | EUC-KR. 국내 IP 정상, GH Actions 등 해외 IP에서 403 가능 — 발생 시 source-level skipped, 전체 실패로 안 번짐 |
 | 이토랜드 | etoland | ✅ | `/hit/list` (UTF-8). **썸네일 저장 안 함**(2026-12-07 · Play 가족 정책: 표본에서 속옷 화보·노출 강조 이미지 · 제목 규칙은 이미지를 못 거름 · og:image 추가 요청도 없음) |
 | 82쿡 | 82cook | ✅ | best_article.php |
-| 인스티즈 | instiz | ✅ | |
+| 인스티즈 | instiz | ✅ | `/pt` 인기글. 2026-12 개편으로 인기글 행이 `tr#detour` → `tr#greenv`(조회수·추천 칸 없음 → 0, 댓글 수만) — 12-14까지 0건이었다. 두 구조 모두 읽고, 0건이면 「HTML 구조 변경 가능성」 경고. robots.txt 는 특정 AI 봇만 차단(`*` 허용) |
 | 와고 | ygosu | ✅ | 베스트 daily |
 | 네이트판 | natepann | ✅ | UTF-8, 대문 '톡커들의 선택' Top 40 (talkerChoiceArea0/1) |
 | 에펨코리아 | fmkorea | ❌ | 봇 차단(430) |
