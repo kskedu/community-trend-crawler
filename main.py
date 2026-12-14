@@ -37,6 +37,7 @@ import json
 
 from db.supabase import (
     upsert_posts, upsert_keywords, upsert_news_issues, fetch_news_issues,
+    fetch_keyword_updated_at,
     record_news_diagnostics, ledger as save_ledger, classify_db_error,
 )
 from news.movement import apply_movement
@@ -204,10 +205,22 @@ def _collect_keyword_caches(source_status):
     news_top/news_issue_cache 생성 이전에 갱신한다(2026-07 실행 주기 개선).
     source_status(dict)는 caller가 최종 리포트용으로 전달 — news_top_only에서는
     빈 dict({})를 넘겨도 무방(리포트 미사용).
+
+    수집 전에 활성 source 의 마지막 저장 시각을 1회 읽어 _keyword_sources 에 남긴다 —
+    알림 단계(ops/crawl_alert.py)가 source 별 장애(마지막 정상 저장 뒤 90분)·복구를 판정한다.
+    비활성 source 는 기록하지 않는다(의도된 중단은 장애 알림 대상이 아니다).
     """
+    global _keyword_sources
+    active = [ks.source for ks in KEYWORD_SCRAPERS if ks.active]
+    prev = fetch_keyword_updated_at(active)
+    _keyword_sources = {
+        s: {"status": None, "prev_known": prev is not None,
+            "prev_updated_at": (prev or {}).get(s)}
+        for s in active
+    }
     for ks in KEYWORD_SCRAPERS:
         if not ks.active:
-            logger.info(f"[{ks.source}] 비활성(skipped) — upstream 없음, 크롤링 생략")
+            logger.info(f"[{ks.source}] 비활성(skipped) — 의도된 중단, 크롤링 생략")
             source_status[ks.source] = "skipped"
             continue
         logger.info(f"[{ks.source}] 키워드 크롤링 시작")
@@ -224,6 +237,7 @@ def _collect_keyword_caches(source_status):
         except Exception as e:
             logger.error(f"[{ks.source}] 키워드 실패: {e}")
             source_status[ks.source] = "failed"
+        _keyword_sources[ks.source]["status"] = source_status[ks.source]
 
 
 # 통합 랭킹 가드 임계 (docs/news-ranking-plan.md §10)
@@ -1176,6 +1190,8 @@ def run_news_briefing(run_type="full"):
 
 # run_news_briefing 이 마지막 실행 결과를 남긴다. None = 이번 실행에서 호출되지 않음.
 _news_top_outcome = None
+# _collect_keyword_caches 가 남긴다: {source: {status, prev_known, prev_updated_at}}. None = 호출 안 됨.
+_keyword_sources = None
 
 # 실패하면 사용자 화면의 데이터가 갱신되지 않는 저장. google_trends(출처별 보기 보조)와
 # 진단 RPC 는 선택 기능이라 넣지 않는다.
@@ -1184,7 +1200,7 @@ REQUIRED_SAVE_TARGETS = {"community_posts", "keyword_cache", "news_issue_cache"}
 OPTIONAL_SAVE_SOURCES = {"google_trends", "news_top_bundle"}
 
 
-def summarize_run(mode, source_status, news_outcome, entries, db_unavailable):
+def summarize_run(mode, source_status, news_outcome, entries, db_unavailable, keyword_sources=None):
     """실행 결과를 OK / PARTIAL / FAILED 로 판정한다(순수 함수).
 
     - FAILED: 필수 DB 저장이 1건이라도 실패했다. DB 무응답으로 news_top 이 저장 없이 끝난
@@ -1228,6 +1244,8 @@ def summarize_run(mode, source_status, news_outcome, entries, db_unavailable):
         "db_unavailable": bool(db_unavailable),
         "fetch_failed": fetch_failed,
         "news_top": news,
+        # source 별 키워드 수집 결과와 수집 전 마지막 저장 시각(알림 단계의 source 별 판정용).
+        "keyword_sources": keyword_sources or {},
     }
 
 
@@ -1263,9 +1281,10 @@ def _main(mode):
     커뮤니티 게시물 저장 실패. 저장 실패가 있어도 다른 수집·저장은 끝까지 수행한 뒤 판정한다.
     외부 사이트 수집 실패·선택 기능(google_trends 캐시·진단) 실패·의도된 가드 생략은 0 이다.
     """
-    global _news_top_outcome
+    global _news_top_outcome, _keyword_sources
     save_ledger.reset()
     _news_top_outcome = None
+    _keyword_sources = None
     source_status = {}
     if mode == "full":
         run_ok = run(source_status)
@@ -1277,7 +1296,8 @@ def _main(mode):
     else:
         raise SystemExit(f"Unknown mode: {mode!r} (allowed: full, news_top_only)")
     summary = summarize_run(mode, source_status, _news_top_outcome,
-                            list(save_ledger.entries), save_ledger.db_unavailable)
+                            list(save_ledger.entries), save_ledger.db_unavailable,
+                            keyword_sources=_keyword_sources)
     _emit_run_summary(summary)
     return 0 if run_ok and summary["status"] != "FAILED" else 1
 
