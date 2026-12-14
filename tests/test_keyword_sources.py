@@ -152,7 +152,9 @@ class TestKeywordAlertDecision(unittest.TestCase):
             (_ks("failed", 89), []),
             (_ks("failed", 90), ["DOWN"]),
             (_ks("save_failed", 119), ["DOWN"]),
-            (_ks("failed", 120), []),                # 이미 알린 구간 — 반복 금지
+            (_ks("failed", 120), ["DOWN"]),          # 호출이 밀려도 놓치지 않게 구간을 넓혔다
+            (_ks("failed", 149), ["DOWN"]),
+            (_ks("failed", 150), []),                # 이미 알린 구간 — 반복 금지
             (_ks("failed", 60 * 24 * 90), []),
             (_ks("ok", 30), []),
             (_ks("ok", 89), []),
@@ -251,7 +253,7 @@ class TestAlertRunIntegration(unittest.TestCase):
         self.assertNotIn("TG_TEST", stdout)
 
     def test_no_alert_after_window_but_warning_kept(self):
-        result, sent, stdout = self._go({"daangn": _ks("failed", 200)})
+        result, sent, stdout = self._go({"daangn": _ks("failed", 200)})   # 150분 이상
         self.assertEqual(result["keyword_alerts"], [])
         self.assertEqual(sent, [])
         self.assertIn("::warning title=keyword sources failed::daangn", stdout)
@@ -260,6 +262,13 @@ class TestAlertRunIntegration(unittest.TestCase):
         result, sent, _ = self._go({"daangn": _ks("ok", 60 * 24 * 90)})
         self.assertEqual(result["keyword_alerts"], [("daangn", "RECOVERED")])
         self.assertEqual(len(sent), 1)
+
+    def test_keyword_recovery_skipped_when_db_recovery_sent(self):
+        with patch.object(ca, "decide", return_value=("RECOVERED", "save_succeeded_after_alert")), \
+             patch.object(ca, "auth_health", return_value="HTTP 200"):
+            result, sent, _ = self._go({"daangn": _ks("ok", 300), "nate": _ks("failed", 100)})
+        self.assertEqual(result["keyword_alerts"], [("nate", "DOWN")])
+        self.assertEqual(len(sent), 2)   # DB 복구 1 + 키워드 장애 1(키워드 복구는 생략)
 
     def test_feature_branch_never_alerts(self):
         result, sent, _ = self._go({"daangn": _ks("failed", 100)}, branch="fix/x")

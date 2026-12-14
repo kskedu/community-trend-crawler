@@ -34,11 +34,13 @@ Supabase Dashboard 의 Healthy 표시는 쓰지 않는다 — 실제 저장 성�
 키워드 source 별 알림(2026-12-14 · 실행 SUCCESS 와 source 성공을 구분한다):
 - 실행 결론과 별개로, 결과 파일의 keyword_sources(main.py 가 수집 직전에 읽은 keyword_cache
   마지막 저장 시각 + 이번 수집 결과)로 source 마다 판정한다. 새 Cron·상태 저장소·추가 DB 조회 없음.
-- 장애: 이번 수집 실패(failed·save_failed) + 마지막 정상 저장 뒤 90분 이상 120분 미만
-  → 1회. 키워드는 30분마다 수집하므로 이 구간에 드는 실행은 보통 하나(= 연속 3회 실패 무렵)다.
-  120분 이상 이어지는 동안은 다시 보내지 않는다(복구 때 1회). 실행이 늦거나 겹치면 0회·2회가 될
-  수 있다 — 크롤러 자체가 멈춘 경우는 healthcheck.yml 이 따로 잡는다.
+- 장애: 이번 수집 실패(failed·save_failed) + 마지막 정상 저장 뒤 90분 이상 150분 미만
+  → 이 구간에 드는 실행마다(보통 1~2회 · 연속 3회 실패 무렵). 구간을 실행 간격(30분)보다 넓혀
+  호출이 몇 분 밀려도 놓치지 않게 했다(누락보다 1회 중복이 낫다). 150분 이상 이어지는 동안은 다시
+  보내지 않는다(복구 때 1회). 크롤러 자체가 멈춘 경우는 healthcheck.yml 이 따로 잡는다.
 - 복구: 이번 수집·저장 성공 + 수집 전 마지막 저장이 90분 이상 지난 상태였다 → 1회.
+  단 같은 실행이 실행 단위 RECOVERED(DB 저장 복구)를 보내면 생략한다 — DB 장애 뒤에는 모든
+  source 가 90분 이상 공백으로 보이고, 그 원인은 이미 DB 복구 알림으로 전해진다.
 - 비활성 source(active=False · 다나와·나무위키 등 의도된 중단)는 keyword_sources 에 없어 대상이 아니다.
 - 마지막 저장 시각을 읽지 못했거나(prev_known=false) 행이 없으면(첫 수집) 판정하지 않는다.
 
@@ -197,7 +199,7 @@ def build_message(decision, state, outcome, history, auth, run_url):
 
 
 KEYWORD_DOWN_MIN = 90
-KEYWORD_DOWN_WINDOW_MIN = 120
+KEYWORD_DOWN_WINDOW_MIN = 150
 KEYWORD_LABELS = {"danawa": "다나와", "daangn": "당근", "daum": "다음", "nate": "네이트",
                   "msn": "MSN", "namuwiki": "나무위키"}
 
@@ -374,6 +376,8 @@ def run(env, now=None):
     kw_alerts, kw_sent = [], None
     if outcome is not None and branch == alert_branch:
         kw_alerts = keyword_alerts(outcome.get("keyword_sources"), now or datetime.now(timezone.utc))
+        if decision == "RECOVERED":
+            kw_alerts = [a for a in kw_alerts if a[1] != "RECOVERED"]
     if kw_alerts:
         kw_sent = send_telegram(env.get("TELEGRAM_BOT_TOKEN", ""), env.get("TELEGRAM_CHAT_ID", ""),
                                 build_keyword_message(kw_alerts, run_url))
