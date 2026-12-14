@@ -78,12 +78,12 @@ community-trend-crawler/
 │   └── (fmkorea.py, ddanzi.py — 비활성)
 ├── keywords/            # 검색엔진 실시간 키워드 크롤러
 │   ├── base.py          # BaseKeywordScraper (active 플래그로 optional/degraded 소스 skip)
-│   ├── danawa.py        # 다나와 인기 키워드 Top 10
+│   ├── danawa.py        # 비활성(active=False) — 2026-11 Akamai 403 접근 차단
 │   ├── daum.py          # 다음 실시간 트렌드 Top 10
-│   ├── daangn.py        # 당근마켓 인기 검색어 Top 10 (gnb_popular_keyword 앵커 파싱)
+│   ├── daangn.py        # 당근마켓 인기 검색어 Top 10 (검색 화면 「인기 검색어」 섹션 · SSR 데이터 대체)
 │   ├── nate.py          # 네이트 실시간 이슈 키워드 Top 10 (jsonLiveKeywordDataV1.js EUC-KR JSON 파싱)
 │   ├── msn.py           # MSN 최신 인기 검색어 Top 10 (api.msn.com trendingsearch 비공식 JSON 파싱)
-│   └── namuwiki.py      # 비활성(active=False) — namu.news 서비스 종료, 대체 upstream 없음
+│   └── namuwiki.py      # 비활성(active=False) — namu.news 종료 · namu.wiki Cloudflare 차단(2026-12-14)
 ├── processor/
 │   ├── dedup.py         # URL 기반 중복 제거
 │   ├── filter.py        # 광고/공지/노이즈 필터
@@ -122,12 +122,12 @@ community-trend-crawler/
 
 | 소스 | ID | 대상 URL | 비고 |
 |---|---|---|---|
-| 다나와 | danawa | `/dsearch.php?query=best` | `hot_keyword` 섹션 파싱. Vercel은 403 차단되어 GH Actions(한국 친화 IP)로 이관 |
+| 다나와 | danawa | (비활성) | `/dsearch.php?query=best` 의 `hot_keyword` 섹션이 2026-10 말 사라졌고(11-01부터 「섹션 없음」), 이후 search.danawa.com·www.danawa.com·robots.txt 모두 Akamai 「Access Denied」 403(GitHub runner·일반 회선 동일 · 2026-12-14 확인). 접근 제한·WAF 우회 금지 → `active=False`. 재활성화는 허용된 공개 경로에서 raw HTML 로 받을 수 있을 때만. StartHub 화면은 「현재 제공하지 않음」 |
 | 다음 | daum | `/search?w=tot&q=ㄴㄴ` | `list_trend` 내 `data-keyword` 추출 |
 | 네이트 | nate | `/js/data/jsonLiveKeywordDataV1.js` | 네이트 메인 홈 `#olLiveIssueKeyword`는 5개씩 두 페이지로 로테이션 렌더링(정적 HTML엔 5개만 존재)돼 자체 JS(`nate_general_v20260202.js`)가 호출하는 이 비공식 JSON 엔드포인트를 직접 사용 — EUC-KR 인코딩, `[rank, title, flag, delta, 검색어]` 배열 10개. `item[4]`를 keyword로 사용 |
 | MSN | msn | `api.msn.com/news/feed/segments/trendingsearch` | msn.com/ko-kr은 완전 SPA(React)라 정적 HTML엔 위젯이 없음 — 실제 브라우저 네트워크 캡처로 찾은 비공식 API. `Referer: https://www.msn.com/` 헤더만 있으면 세션/쿠키 불필요. 응답의 `data` 필드가 JSON 문자열로 이중 인코딩돼 있어 한 번 더 `json.loads` 필요. `IsAds` 광고 항목 제외 후 `Score` 내림차순 Top 10. 키워드 클릭은 Bing 검색(`bing.com/search?mkt=ko-kr&q=`)으로 연결 — MSN 자체 검색창도 Bing으로 위임하는 것 확인 |
-| 당근마켓 | daangn | `/kr/buy-sell/` | 헤더 네비 `data-gtm="gnb_popular_keyword"` 앵커 텍스트 파싱. href의 `in={지역코드}`는 요청 IP 기준 지역값이라 저장 URL에서 제거하고 `search=` 파라미터로 재조립 |
-| 나무위키 | namuwiki | (비활성) | `namu.news` 2026-06 서비스 종료(복구 시도 금지). 대안으로 `namu.wiki` 본사이트 우측 "실시간 검색어" 위젯을 검토했으나 raw HTML(SSR)에 미포함 — 클라이언트 JS 렌더링 전용이라 브라우저 크롤링 없이는 수집 불가. `keywords/namuwiki.py`의 `active=False`로 표시, `main.py` run()에서 skip |
+| 당근마켓 | daangn | `/kr/search/buy-sell/` | 2026-09 무렵 `/kr/buy-sell/` 이 이 주소로 301 이동하며 예전 헤더 앵커(`gnb_popular_keyword`)가 사라져 12-14까지 계속 실패했다. 이제 `<h2>인기 검색어</h2>` 바로 뒤 링크 묶음(`/kr/search/buy-sell/?q=`)을 화면 순서대로 읽고, 없으면 같은 화면 SSR 데이터 `"strategyKeywords":{…,"type":"popular"}` 를 쓴다(둘 다 없으면 실패 — 빈 목록 저장 안 함). 지역 미지정(당근 기본 지역 · 예전과 같다). 저장 URL 은 `/kr/search/buy-sell/?q=` |
+| 나무위키 | namuwiki | (비활성) | `namu.news` 2026-06 서비스 종료(복구 시도 금지). 대안으로 `namu.wiki` 본사이트 우측 "실시간 검색어" 위젯을 검토했으나 raw HTML(SSR)에 미포함 — 클라이언트 JS 렌더링 전용이라 브라우저 크롤링 없이는 수집 불가. `keywords/namuwiki.py`의 `active=False`로 표시, `main.py` run()에서 skip 2026-12-14 재확인: namu.wiki 문서·`/sidebar.json` 모두 Cloudflare 「Attention Required」 403 → 우회 없이는 불가, 비활성 유지 |
 
 ## Supabase DB 스키마
 
@@ -158,7 +158,12 @@ community-trend-crawler/
 - **프론트 조회**: [StartHub/js/community.js](../StartHub/js/community.js)에서 `source_site` 필터 + `score/comments/views` 정렬
 
 ### keyword_cache
-검색엔진 실시간 키워드. `keywords/` 크롤러가 30분 주기로 upsert.
+검색엔진 실시간 키워드. `keywords/` 크롤러가 30분 주기(:17 full · :47 news_top_only 둘 다)로 upsert.
+수집 실패·예외·빈 결과는 저장하지 않는다(마지막 정상값 유지 · `updated_at` = 마지막 정상 저장 시각).
+**source 별 장애·복구 알림(2026-12-14)**: 수집 직전에 활성 source 의 `updated_at` 을 1회 읽어 결과 파일
+`keyword_sources` 에 남기고, `ops/crawl_alert.py` 가 「실패 + 마지막 정상 저장 뒤 90~120분」에 장애 1회,
+「저장 성공 + 직전 공백 90분 이상」에 복구 1회를 Telegram 으로 보낸다. 실행이 success 여도 실패 source 는
+`::warning` 으로 run 화면에 남는다. 비활성 source 는 대상이 아니다.
 `namuwiki`는 2026-07 이후 비활성(source 미실행)이라 신규 upsert가 없음 — 기존 row는
 TTL 없이 남아있는 stale 데이터이므로 `updated_at` 기준으로 최신 여부를 판단해야 함
 (후속 이슈: TTL 미도입).

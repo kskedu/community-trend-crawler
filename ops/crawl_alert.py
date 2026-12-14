@@ -31,6 +31,19 @@ Supabase Dashboard 의 Healthy 표시는 쓰지 않는다 — 실제 저장 성�
   바꾸면 다음 실행의 이력 판단이 틀어진다).
 - 토큰·키는 출력하지 않는다. 예외는 타입명만 남긴다.
 
+키워드 source 별 알림(2026-12-14 · 실행 SUCCESS 와 source 성공을 구분한다):
+- 실행 결론과 별개로, 결과 파일의 keyword_sources(main.py 가 수집 직전에 읽은 keyword_cache
+  마지막 저장 시각 + 이번 수집 결과)로 source 마다 판정한다. 새 Cron·상태 저장소·추가 DB 조회 없음.
+- 장애: 이번 수집 실패(failed·save_failed) + 마지막 정상 저장 뒤 90분 이상 150분 미만
+  → 이 구간에 드는 실행마다(보통 1~2회 · 연속 3회 실패 무렵). 구간을 실행 간격(30분)보다 넓혀
+  호출이 몇 분 밀려도 놓치지 않게 했다(누락보다 1회 중복이 낫다). 150분 이상 이어지는 동안은 다시
+  보내지 않는다(복구 때 1회). 크롤러 자체가 멈춘 경우는 healthcheck.yml 이 따로 잡는다.
+- 복구: 이번 수집·저장 성공 + 수집 전 마지막 저장이 90분 이상 지난 상태였다 → 1회.
+  단 같은 실행이 실행 단위 RECOVERED(DB 저장 복구)를 보내면 생략한다 — DB 장애 뒤에는 모든
+  source 가 90분 이상 공백으로 보이고, 그 원인은 이미 DB 복구 알림으로 전해진다.
+- 비활성 source(active=False · 다나와·나무위키 등 의도된 중단)는 keyword_sources 에 없어 대상이 아니다.
+- 마지막 저장 시각을 읽지 못했거나(prev_known=false) 행이 없으면(첫 수집) 판정하지 않는다.
+
 표준 라이브러리만 쓴다.
 """
 import http.client
@@ -185,6 +198,59 @@ def build_message(decision, state, outcome, history, auth, run_url):
     return "\n".join(lines)
 
 
+KEYWORD_DOWN_MIN = 90
+KEYWORD_DOWN_WINDOW_MIN = 150
+KEYWORD_LABELS = {"danawa": "다나와", "daangn": "당근", "daum": "다음", "nate": "네이트",
+                  "msn": "MSN", "namuwiki": "나무위키"}
+
+
+def _parse_ts(iso):
+    try:
+        t = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return t if t.tzinfo else None
+
+
+def keyword_alerts(keyword_sources, now):
+    """[(source, 'DOWN'|'RECOVERED', 경과 분, prev_updated_at)] — 순수 판정."""
+    out = []
+    if not isinstance(keyword_sources, dict):
+        return out
+    for src in sorted(keyword_sources):
+        info = keyword_sources[src]
+        if not isinstance(info, dict) or not info.get("prev_known"):
+            continue
+        prev = _parse_ts(info.get("prev_updated_at"))
+        if prev is None:
+            continue
+        age = (now - prev).total_seconds() / 60
+        status = info.get("status")
+        if status in ("failed", "save_failed") and KEYWORD_DOWN_MIN <= age < KEYWORD_DOWN_WINDOW_MIN:
+            out.append((src, "DOWN", int(age), info.get("prev_updated_at")))
+        elif status == "ok" and age >= KEYWORD_DOWN_MIN:
+            out.append((src, "RECOVERED", int(age), info.get("prev_updated_at")))
+    return out
+
+
+def build_keyword_message(alerts, run_url):
+    down = [a for a in alerts if a[1] == "DOWN"]
+    rec = [a for a in alerts if a[1] == "RECOVERED"]
+    lines = []
+    if down:
+        lines += ["⚠️ [StartHub] 실시간 키워드 수집 중단(90분 이상 갱신 없음)", ""]
+        lines += [f"- {KEYWORD_LABELS.get(s, s)}: 마지막 정상 {_kst(p)} ({m}분 경과)" for s, _, m, p in down]
+        lines += ["", "화면은 24시간까지 기준 시각과 함께 마지막 정상값, 그 뒤엔 미표시. 복구 시 1회 알림."]
+    if rec:
+        if lines:
+            lines.append("")
+        lines += ["✅ [StartHub] 실시간 키워드 수집 복구", ""]
+        lines += [f"- {KEYWORD_LABELS.get(s, s)}: 이번 실행 저장 성공(직전 정상 {_kst(p)})" for s, _, m, p in rec]
+    if run_url:
+        lines += ["", run_url]
+    return "\n".join(lines)
+
+
 # ── 외부 호출(테스트에서 urlopen 을 대체한다) ──────────────────────────────
 
 
@@ -269,7 +335,7 @@ def _send_telegram_once(token, chat_id, text):
 # ── 진입점 ────────────────────────────────────────────────────────────────
 
 
-def run(env):
+def run(env, now=None):
     outcome = read_outcome(env.get("CRAWL_OUTCOME_PATH"))
     state = current_state(outcome, env.get("CRAWL_STEP_OUTCOME", ""))
     history, decision, reason = [], "NONE", ""
@@ -292,11 +358,11 @@ def run(env):
         else:
             reason = f"history_unavailable:{e}" if isinstance(e, HistoryError) else "history_unavailable:run_id"
     sent = None
+    run_url = ""
+    if env.get("GITHUB_SERVER_URL") and env.get("GITHUB_REPOSITORY") and env.get("GITHUB_RUN_ID"):
+        run_url = f"{env['GITHUB_SERVER_URL']}/{env['GITHUB_REPOSITORY']}/actions/runs/{env['GITHUB_RUN_ID']}"
     if decision != "NONE":
         auth = auth_health(env.get("SUPABASE_URL", ""), env.get("SUPABASE_KEY", ""))
-        run_url = ""
-        if env.get("GITHUB_SERVER_URL") and env.get("GITHUB_REPOSITORY") and env.get("GITHUB_RUN_ID"):
-            run_url = f"{env['GITHUB_SERVER_URL']}/{env['GITHUB_REPOSITORY']}/actions/runs/{env['GITHUB_RUN_ID']}"
         msg = build_message(decision, state, outcome, history, auth, run_url)
         sent = send_telegram(env.get("TELEGRAM_BOT_TOKEN", ""), env.get("TELEGRAM_CHAT_ID", ""), msg)
         logger.info("[crawl-alert] auth_health=%s", auth)
@@ -306,9 +372,28 @@ def run(env):
         print(f"::warning title=crawl alert not delivered::{decision} 알림 전송 실패 — Telegram 미전달")
     elif state in ("FAILED", "FAILED_UNKNOWN") and reason.startswith("history_unavailable"):
         print("::warning title=crawl alert undecided::직전 실행 기록 조회 실패로 연속 실패 판정 불가")
+    # 키워드 source 별 장애·복구(실행 결론·이력과 무관 — 결과 파일만 본다). main 브랜치만.
+    kw_alerts, kw_sent = [], None
+    if outcome is not None and branch == alert_branch:
+        kw_alerts = keyword_alerts(outcome.get("keyword_sources"), now or datetime.now(timezone.utc))
+        if decision == "RECOVERED":
+            kw_alerts = [a for a in kw_alerts if a[1] != "RECOVERED"]
+    if kw_alerts:
+        kw_sent = send_telegram(env.get("TELEGRAM_BOT_TOKEN", ""), env.get("TELEGRAM_CHAT_ID", ""),
+                                build_keyword_message(kw_alerts, run_url))
+        if kw_sent is False:
+            print("::warning title=keyword alert not delivered::키워드 source 알림 전송 실패 — Telegram 미전달")
+    if outcome is not None:
+        kw_failed = sorted(s for s, v in (outcome.get("keyword_sources") or {}).items()
+                           if isinstance(v, dict) and v.get("status") in ("failed", "save_failed"))
+        if kw_failed:
+            # 실행이 success 여도 source 실패가 run 화면에 보이게 한다.
+            print(f"::warning title=keyword sources failed::{','.join(kw_failed)}")
     line = (f"[crawl-alert] state={state} decision={decision} reason={reason} "
             f"history={','.join(c for c, _ in history[:3]) or '-'} "
-            f"sent={'-' if sent is None else str(sent).lower()}")
+            f"sent={'-' if sent is None else str(sent).lower()} "
+            f"keyword={','.join(f'{s}:{d}' for s, d, _, _ in kw_alerts) or '-'} "
+            f"keyword_sent={'-' if kw_sent is None else str(kw_sent).lower()}")
     logger.info(line)
     path = env.get("GITHUB_STEP_SUMMARY")
     if path:
@@ -317,7 +402,8 @@ def run(env):
                 f.write(line + "\n")
         except OSError:
             pass
-    return {"state": state, "decision": decision, "reason": reason, "sent": sent}
+    return {"state": state, "decision": decision, "reason": reason, "sent": sent,
+            "keyword_alerts": [(s, d) for s, d, _, _ in kw_alerts], "keyword_sent": kw_sent}
 
 
 def main():

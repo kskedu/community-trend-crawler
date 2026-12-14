@@ -9,6 +9,8 @@ logger = logging.getLogger(__name__)
 # raw HTML(SSR)에 해당 위젯 마크업/데이터가 전혀 포함되지 않고 클라이언트 JS 렌더링으로만
 # 노출됨을 확인(2026-07-02). Playwright 등 브라우저 크롤링은 비용 대비 필요성이 낮아 붙이지
 # 않으므로, namuwiki source는 raw HTML로 수집 가능한 대체 upstream이 없어 비활성화한다.
+# 2026-12-14 재확인: namu.wiki 문서·/sidebar.json 모두 Cloudflare 「Attention Required」 403 —
+# 접근 제한 우회는 하지 않는다. 허용된 안정 경로가 생길 때만 재활성화한다.
 
 
 class NamuwikiKeywordScraper(BaseKeywordScraper):

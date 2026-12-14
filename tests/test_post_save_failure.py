@@ -173,6 +173,8 @@ class TestRunPropagatesPostSaveFailure(unittest.TestCase):
             patch.object(main_module, "score_all", side_effect=lambda p: p),
             patch.object(main_module, "upsert_posts", side_effect=fake_upsert),
             patch.object(main_module, "upsert_keywords", side_effect=fake_keywords),
+            # 키워드 알림용 마지막 저장 시각 조회(읽기)는 이 시험의 대상 밖 — DB 호출 없이 '행 없음'.
+            patch.object(main_module, "fetch_keyword_updated_at", side_effect=lambda s: {x: None for x in s}),
             patch.object(main_module, "run_news_briefing", side_effect=fake_briefing),
         ]
         for p in patches:

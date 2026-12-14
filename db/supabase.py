@@ -202,6 +202,40 @@ def upsert_keywords(source: str, keywords: List[Dict[str, str]]) -> bool:
     return ok
 
 
+def fetch_keyword_updated_at(sources: List[str]) -> Optional[Dict[str, Optional[str]]]:
+    """keyword_cache 의 source 별 마지막 저장 시각을 1회 조회한다(read-only · 키워드 본문 제외).
+
+    반환: {source: updated_at 문자열 또는 None(행 없음)}. 조회 실패 → None(판정 불가).
+    키워드별 장애·복구 알림(ops/crawl_alert.py)이 '마지막 정상 저장 뒤 경과 시간'으로 쓴다.
+    """
+    if not sources:
+        return {}
+    if ledger.db_unavailable:
+        # 이미 DB 무응답으로 판정된 실행 — 읽기로 시간을 더 쓰지 않는다(판정 불가로 둔다).
+        return None
+    try:
+        client = get_client()
+        res = (
+            client.table("keyword_cache")
+            .select("source,updated_at")
+            .in_("source", list(sources))
+            .execute()
+        )
+        data = getattr(res, "data", None)
+        if not isinstance(data, list):
+            return None
+        out = {s: None for s in sources}
+        for row in data:
+            if isinstance(row, dict) and row.get("source") in out:
+                ts = row.get("updated_at")
+                out[row["source"]] = ts if isinstance(ts, str) else None
+        return out
+    except Exception as e:
+        logger.warning("[keyword_cache] 마지막 저장 시각 조회 실패(키워드 알림 판정 생략) kind=%s",
+                       classify_db_error(e))
+        return None
+
+
 def fetch_news_issues(source: str = "news_top") -> Optional[Dict]:
     """news_issue_cache 의 기존 issues 를 read-only 로 조회(movement 비교용).
 
