@@ -11,6 +11,8 @@ logger = logging.getLogger(__name__)
 # 않으므로, namuwiki source는 raw HTML로 수집 가능한 대체 upstream이 없어 비활성화한다.
 # 2026-12-14 재확인: namu.wiki 문서·/sidebar.json 모두 Cloudflare 「Attention Required」 403 —
 # 접근 제한 우회는 하지 않는다. 허용된 안정 경로가 생길 때만 재활성화한다.
+# 2026-12-15 재조사(Owner 승인 · 경로별 1회): 대문 실시간 검색어는 원본에서 제공 중(종료 아님). robots.txt 200(/sidebar.json Allow)
+#   이지만 대문·/sidebar.json Cloudflare 403. 현재 위젯은 서명 헤더·암호화 응답 → 재현·헤드리스 수집은 우회라 하지 않음.
 
 
 class NamuwikiKeywordScraper(BaseKeywordScraper):

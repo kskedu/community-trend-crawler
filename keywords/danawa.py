@@ -11,7 +11,9 @@ URL = "https://search.danawa.com/dsearch.php?query=best"
 # 「섹션 없음」), 이후 search.danawa.com·www.danawa.com·robots.txt 까지 Akamai 「Access Denied」
 # 403 으로 막힌다(GitHub runner·일반 회선 모두). 접근 제한·WAF 우회는 하지 않는다.
 # 재활성화 조건: 다나와가 허용하는 공개 경로에서 실제 인기검색어를 raw HTML 로 받을 수 있을 때.
-# StartHub 화면은 이 source 를 「현재 제공하지 않음」으로 표시한다(과거 키워드 미표시).
+# 2026-12-15 재조사(Owner 승인 · 경로별 1회): 원본은 검색 결과 화면 「인기·급상승 키워드」를 계속 제공한다(종료 아님).
+#   search/www robots.txt·dsearch.php·m.danawa.com 모두 Akamai 403 · 공식 API·공개 데이터 경로 없음 → 비활성 유지.
+# StartHub 화면은 이 source 를 「현재 인기검색어를 불러올 수 없어요」로 표시한다(과거 키워드 미표시).
 
 
 class DanawaKeywordScraper(BaseKeywordScraper):
