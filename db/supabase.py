@@ -1,3 +1,4 @@
+import json
 import logging
 import time
 from datetime import datetime, timezone
@@ -142,6 +143,98 @@ def get_client() -> Client:
     return _client
 
 
+# 변경 없는 게시글 재기록 생략(DB Disk I/O · 2026-12-17). 매 실행 전 행을 다시 쓰면 collected_at·score 가
+#   인덱스 컬럼이라 HOT 갱신이 안 돼 인덱스 5개를 모두 다시 쓴다(운영 실측: community_posts upsert = WAL 51.5%).
+# collected_at 은 프론트 range(실시간·단기 3시간)와 보존(15일) 기준이라 「크롤러가 마지막으로 본 시각」 의미를 지켜야 한다 →
+#   내용이 같아도 이 주기가 지나면 다시 쓴다. 매시 실행 기준 2회에 1번 갱신 → 가장 오래된 행도 약 2시간(< 3시간 창)이다.
+POST_REFRESH_SECONDS = 110 * 60
+# 비교 대상: 화면·순위에 쓰는 값. created_at 은 스크래퍼가 매번 now() 로 채워 비교에서 뺀다.
+#   content 는 조회 egress 를 줄이려 비교하지 않는다(본문만 바뀐 글은 위 갱신 주기에 반영).
+_POST_COMPARE_FIELDS = ("title", "source_site", "image_url", "upvotes", "comments", "views", "score")
+# in.() 필터에 URL 을 넣으므로 요청 길이를 고려해 나눠 읽는다.
+_POST_LOOKUP_CHUNK = 50
+
+
+def _parse_ts(value) -> Optional[datetime]:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _same_value(field: str, new, old) -> bool:
+    if field == "score":
+        try:
+            return round(float(new or 0), 2) == round(float(old or 0), 2)
+        except (TypeError, ValueError):
+            return False
+    if field in ("upvotes", "comments", "views"):
+        try:
+            return int(new or 0) == int(old or 0)
+        except (TypeError, ValueError):
+            return False
+    return (new or None) == (old or None)
+
+
+def _fetch_existing_posts(client, urls: List[str]) -> Optional[Dict[str, dict]]:
+    """source_url 별 기존 비교 값·collected_at 을 읽는다(read-only). 실패하면 None(= 전부 쓰기, 기존 동작)."""
+    out: Dict[str, dict] = {}
+    approx_bytes = 0  # 조회 응답 크기 근사(egress 관찰용 로그)
+    cols = ",".join(("source_url", "collected_at") + _POST_COMPARE_FIELDS)
+    try:
+        for i in range(0, len(urls), _POST_LOOKUP_CHUNK):
+            res = (
+                client.table("community_posts")
+                .select(cols)
+                .in_("source_url", urls[i:i + _POST_LOOKUP_CHUNK])
+                .execute()
+            )
+            data = getattr(res, "data", None)
+            if not isinstance(data, list):
+                return None
+            for row in data:
+                if isinstance(row, dict) and row.get("source_url"):
+                    out[row["source_url"]] = row
+                    approx_bytes += len(json.dumps(row, ensure_ascii=False).encode("utf-8"))
+    except Exception as e:  # 읽기 실패는 어떤 종류든 기존 동작(전부 저장)으로 — 저장 자체를 막지 않는다
+        kind = classify_db_error(e) if isinstance(e, (APIError, httpx.HTTPError)) else type(e).__name__
+        logger.warning("기존 게시글 조회 실패 kind=%s → 이번 실행은 전부 저장", kind)
+        return None
+    logger.info("기존 게시글 조회: %d행 · 응답 약 %.1fKB", len(out), approx_bytes / 1024)
+    return out
+
+
+def _select_rows_to_write(client, rows: List[dict], now: datetime) -> List[dict]:
+    """신규·내용 변경·갱신 주기 도달 행만 남긴다. 조회 실패면 전부(기존 동작 — 저장 누락보다 재기록이 안전).
+
+    남는 행이 0 이면 점수 1위 1행은 반드시 쓴다 — healthcheck 가 최신 collected_at 으로 수집 정지를 판정하므로
+    (수집 신호) 「수집은 됐는데 바뀐 글이 없는」 실행이 정지로 보이지 않게 한다.
+    """
+    if not rows or ledger.db_unavailable:
+        return rows
+    existing = _fetch_existing_posts(client, [r["source_url"] for r in rows])
+    if existing is None:
+        return rows
+    selected = []
+    for r in rows:
+        old = existing.get(r["source_url"])
+        if old is None:
+            selected.append(r)
+            continue
+        if any(not _same_value(f, r.get(f), old.get(f)) for f in _POST_COMPARE_FIELDS):
+            selected.append(r)
+            continue
+        seen = _parse_ts(old.get("collected_at"))
+        if seen is None or (now - seen).total_seconds() >= POST_REFRESH_SECONDS:
+            selected.append(r)
+    if not selected:
+        selected = [max(rows, key=lambda r: float(r.get("score") or 0))]
+    return selected
+
+
 def upsert_posts(posts: List[Post]) -> Optional[int]:
     """posts 테이블에 upsert. 성공 건수 반환, 저장 실패면 None.
 
@@ -154,7 +247,8 @@ def upsert_posts(posts: List[Post]) -> Optional[int]:
         return 0
 
     client = get_client()
-    now_iso = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(timezone.utc)
+    now_iso = now.isoformat()
     rows = []
     for p in posts:
         rows.append({
@@ -170,6 +264,10 @@ def upsert_posts(posts: List[Post]) -> Optional[int]:
             "created_at": p.created_at.isoformat() if p.created_at else None,
             "collected_at": now_iso,
         })
+
+    total = len(rows)
+    rows = _select_rows_to_write(client, rows, now)
+    logger.info(f"게시글 저장 대상: {len(rows)}/{total}건 (변경·신규·갱신 주기 도달분)")
 
     ok, res = _guarded_write(
         "community_posts", "posts",
