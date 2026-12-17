@@ -152,9 +152,13 @@ community-trend-crawler/
 | fav_count | integer | 프론트 즐겨찾기 수 |
 
 - **upsert 키**: `source_url`
-- **`collected_at` 갱신**: upsert 시 `datetime.now(UTC)`를 매번 명시 주입.
+- **`collected_at` 갱신**: 저장하는 행에는 `datetime.now(UTC)`를 명시 주입.
   과거에 필드 누락으로 상위 고정 인기글(엠팍 등)이 실시간/단기 range에서
   누락되는 버그 있었음 — [db/supabase.py](db/supabase.py) `upsert_posts` 참조
+- **변경 없는 글 재기록 생략(2026-12-17, DB Disk I/O)**: 저장 전에 기존 행을 읽어 신규·비교 값(title·source_site·image_url·upvotes·comments·views·score) 변경·`collected_at` 이 `POST_REFRESH_SECONDS`(110분) 넘은 행만 쓴다.
+  의미: `collected_at` = 「크롤러가 마지막으로 이 글을 확인·저장한 시각」으로, 매시 실행에서 늦어도 약 2시간마다 갱신 → 실시간·단기(3시간) range·15일 보존 기준 유지.
+  수집 신호: 저장할 행이 0 이면 점수 1위 1행은 쓴다(healthcheck 최신 `collected_at` 판정 유지). 기존 행 조회 실패면 전부 저장(기존 동작).
+  `created_at`(스크래퍼 now())·`content` 는 비교하지 않는다 — 본문만 바뀐 글은 갱신 주기에 반영된다.
 - **프론트 조회**: [StartHub/js/community.js](../StartHub/js/community.js)에서 `source_site` 필터 + `score/comments/views` 정렬
 
 ### keyword_cache
@@ -207,7 +211,7 @@ TTL 없이 남아있는 stale 데이터이므로 `updated_at` 기준으로 최�
 ## range별 데이터 흐름 (참고)
 
 크롤러는 1시간 주기로 모든 사이트의 인기글 페이지만 수집한다. 사이트의 일/주간 카테고리를 별도로 호출하지 않음. 단기/12h/일간/주간은 프론트가 `collected_at` 기준으로 필터.
-- 스크래퍼: 매시 인기글 페이지 1번 수집 → upsert(`source_url` PK, `collected_at` 매번 갱신)
+- 스크래퍼: 매시 인기글 페이지 1번 수집 → upsert(`source_url` PK, 변경·신규·110분 경과 행만 · `collected_at` 은 저장 행만 갱신)
 - 프론트([StartHub/js/community.js](../StartHub/js/community.js)): `collected_at >= now - {3h,12h,24h,7d}` 필터 + `score desc, collected_at desc` 정렬
 
 따라서 일/주간이 비어 보인다면:
