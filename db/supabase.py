@@ -1,3 +1,4 @@
+import json
 import logging
 import time
 from datetime import datetime, timezone
@@ -181,6 +182,7 @@ def _same_value(field: str, new, old) -> bool:
 def _fetch_existing_posts(client, urls: List[str]) -> Optional[Dict[str, dict]]:
     """source_url 별 기존 비교 값·collected_at 을 읽는다(read-only). 실패하면 None(= 전부 쓰기, 기존 동작)."""
     out: Dict[str, dict] = {}
+    approx_bytes = 0  # 조회 응답 크기 근사(egress 관찰용 로그)
     cols = ",".join(("source_url", "collected_at") + _POST_COMPARE_FIELDS)
     try:
         for i in range(0, len(urls), _POST_LOOKUP_CHUNK):
@@ -196,10 +198,12 @@ def _fetch_existing_posts(client, urls: List[str]) -> Optional[Dict[str, dict]]:
             for row in data:
                 if isinstance(row, dict) and row.get("source_url"):
                     out[row["source_url"]] = row
+                    approx_bytes += len(json.dumps(row, ensure_ascii=False).encode("utf-8"))
     except Exception as e:  # 읽기 실패는 어떤 종류든 기존 동작(전부 저장)으로 — 저장 자체를 막지 않는다
         kind = classify_db_error(e) if isinstance(e, (APIError, httpx.HTTPError)) else type(e).__name__
         logger.warning("기존 게시글 조회 실패 kind=%s → 이번 실행은 전부 저장", kind)
         return None
+    logger.info("기존 게시글 조회: %d행 · 응답 약 %.1fKB", len(out), approx_bytes / 1024)
     return out
 
 
