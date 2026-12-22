@@ -2,34 +2,12 @@
 커뮤니티 트렌드 크롤러 진입점
 GitHub Actions에서 주기적으로 실행됨
 """
+import importlib
 import logging
 import os
 import sys
 from datetime import datetime, timezone
 from urllib.parse import quote_plus
-from scrapers.clien import ClienScraper
-from scrapers.ruliweb import RuliwebScraper
-from scrapers.ppomppu import PpomppuScraper
-from scrapers.mlbpark import MlbparkScraper
-from scrapers.bobaedream import BobaedreamScraper
-from scrapers.inven import InvenScraper
-from scrapers.dcinside import DcinsideScraper
-from scrapers.humoruniv import HumorunivScraper
-from scrapers.cook82 import Cook82Scraper
-from scrapers.fmkorea import FmkoreaScraper
-from scrapers.theqoo import TheqooScraper
-from scrapers.slrclub import SlrclubScraper
-from scrapers.todayhumor import TodayhumorScraper
-from scrapers.etoland import EtolandScraper
-from scrapers.instiz import InstizScraper
-from scrapers.ygosu import YgosuScraper
-from scrapers.natepann import NatepannScraper
-from keywords.danawa import DanawaKeywordScraper
-from keywords.daum import DaumKeywordScraper
-from keywords.namuwiki import NamuwikiKeywordScraper
-from keywords.daangn import DaangnKeywordScraper
-from keywords.nate import NateKeywordScraper
-from keywords.msn import MsnKeywordScraper
 from processor.dedup import dedup
 from processor.filter import filter_notices
 from processor.scorer import score_all
@@ -101,27 +79,46 @@ def _is_stale_news_top_write(previous, new_issues):
         return False
     return new_dt < prev_dt
 
-# 활성화된 스크래퍼 목록
-SCRAPERS = [
-    ClienScraper(),
-    RuliwebScraper(),
-    PpomppuScraper(),
-    MlbparkScraper(),
-    BobaedreamScraper(),
-    InvenScraper(),
-    DcinsideScraper(),
-    HumorunivScraper(),
-    Cook82Scraper(),
-    # FmkoreaScraper(),  # 봇 차단 (430) - 비활성화
-    # DdanziScraper(),  # 제거
-    TheqooScraper(),
-    SlrclubScraper(),
-    TodayhumorScraper(),
-    EtolandScraper(),
-    InstizScraper(),
-    YgosuScraper(),
-    NatepannScraper(),
-]
+# 사이트별 모듈은 하나씩 불러온다(2026-12-22 #67 장애: 당근 모듈 한 파일의 문법 오류로 커뮤니티·키워드·뉴스
+# 전체 실행이 import 단계에서 멈췄다). 한 사이트 모듈의 문법·import·초기화 오류는 그 사이트만 '수집 실패'로
+# 남기고 나머지는 수집·저장한다 — 실행은 PARTIAL, 결과 파일 load_failed·::error 주석으로 드러난다(성공으로 숨기지 않음).
+# 공통 모듈(db·news·processor·config)은 위에서 직접 import 한다: 그 오류는 실행 전체 실패가 맞다.
+SCRAPER_LOAD_FAILED = {}   # site_id -> 예외 타입명
+KEYWORD_LOAD_FAILED = {}   # source  -> 예외 타입명
+
+
+def _load_sources(specs, failed):
+    """(id, 모듈, 클래스) 목록을 하나씩 불러와 인스턴스 목록을 돌려준다. 실패한 id 는 failed 에 남긴다."""
+    loaded = []
+    for source_id, module_name, class_name in specs:
+        try:
+            loaded.append(getattr(importlib.import_module(module_name), class_name)())
+        except Exception as e:  # SyntaxError·ImportError·초기화 예외 모두(공통 모듈 오류는 여기 오기 전에 멈춘다)
+            failed[source_id] = type(e).__name__
+            logger.error("[%s] 모듈 불러오기 실패 — 이 소스만 제외하고 계속: %s: %s",
+                         source_id, type(e).__name__, str(e)[:200])
+    return loaded
+
+
+# 활성화된 스크래퍼 목록 (fmkorea: 봇 차단 430 비활성 · ddanzi: 제거)
+SCRAPERS = _load_sources([
+    ("clien", "scrapers.clien", "ClienScraper"),
+    ("ruliweb", "scrapers.ruliweb", "RuliwebScraper"),
+    ("ppomppu", "scrapers.ppomppu", "PpomppuScraper"),
+    ("mlbpark", "scrapers.mlbpark", "MlbparkScraper"),
+    ("bobaedream", "scrapers.bobaedream", "BobaedreamScraper"),
+    ("inven", "scrapers.inven", "InvenScraper"),
+    ("dcinside", "scrapers.dcinside", "DcinsideScraper"),
+    ("humoruniv", "scrapers.humoruniv", "HumorunivScraper"),
+    ("82cook", "scrapers.cook82", "Cook82Scraper"),
+    ("theqoo", "scrapers.theqoo", "TheqooScraper"),
+    ("slrclub", "scrapers.slrclub", "SlrclubScraper"),
+    ("todayhumor", "scrapers.todayhumor", "TodayhumorScraper"),
+    ("etoland", "scrapers.etoland", "EtolandScraper"),
+    ("instiz", "scrapers.instiz", "InstizScraper"),
+    ("ygosu", "scrapers.ygosu", "YgosuScraper"),
+    ("natepann", "scrapers.natepann", "NatepannScraper"),
+], SCRAPER_LOAD_FAILED)
 
 # 운영 일시 중단(요청 자체를 보내지 않는다 · 코드·사이트 설정·기존 데이터 보존). 실행 요약에는 skipped 로 남는다.
 #   재활성화 = 이 표에서 지우기(+ StartHub app.html 메뉴 hidden 제거).
@@ -131,14 +128,14 @@ PAUSED_SCRAPERS = {
 }
 
 # 키워드 스크래퍼 (검색엔진 실시간 키워드 → keyword_cache)
-KEYWORD_SCRAPERS = [
-    DanawaKeywordScraper(),
-    DaumKeywordScraper(),
-    DaangnKeywordScraper(),
-    NamuwikiKeywordScraper(),
-    NateKeywordScraper(),
-    MsnKeywordScraper(),
-]
+KEYWORD_SCRAPERS = _load_sources([
+    ("danawa", "keywords.danawa", "DanawaKeywordScraper"),
+    ("daum", "keywords.daum", "DaumKeywordScraper"),
+    ("daangn", "keywords.daangn", "DaangnKeywordScraper"),
+    ("namuwiki", "keywords.namuwiki", "NamuwikiKeywordScraper"),
+    ("nate", "keywords.nate", "NateKeywordScraper"),
+    ("msn", "keywords.msn", "MsnKeywordScraper"),
+], KEYWORD_LOAD_FAILED)
 
 
 def run(source_status=None):
@@ -147,6 +144,10 @@ def run(source_status=None):
     # caller(_main)가 넘기면 실행 요약에 쓴다.
     if source_status is None:
         source_status = {}
+
+    # 모듈을 불러오지 못한 사이트는 수집 실패로 남긴다(운영 중단 사이트는 원래대로 skipped).
+    for site_id in SCRAPER_LOAD_FAILED:
+        source_status[site_id] = "skipped" if site_id in PAUSED_SCRAPERS else "failed"
 
     for scraper in SCRAPERS:
         if scraper.site_id in PAUSED_SCRAPERS:
@@ -223,12 +224,18 @@ def _collect_keyword_caches(source_status):
     """
     global _keyword_sources
     active = [ks.source for ks in KEYWORD_SCRAPERS if ks.active]
+    # 모듈을 불러오지 못한 source 는 활성 여부를 알 수 없다 — 코드 결함을 숨기지 않게 활성 실패로 다룬다
+    # (source 별 장애 알림 대상에 포함).
+    active += [s for s in KEYWORD_LOAD_FAILED if s not in active]
     prev = fetch_keyword_updated_at(active)
     _keyword_sources = {
         s: {"status": None, "prev_known": prev is not None,
             "prev_updated_at": (prev or {}).get(s)}
         for s in active
     }
+    for source in KEYWORD_LOAD_FAILED:
+        source_status[source] = "failed"
+        _keyword_sources[source]["status"] = "failed"
     for ks in KEYWORD_SCRAPERS:
         if not ks.active:
             logger.info(f"[{ks.source}] 비활성(skipped) — 의도된 중단, 크롤링 생략")
@@ -1211,13 +1218,16 @@ REQUIRED_SAVE_TARGETS = {"community_posts", "keyword_cache", "news_issue_cache"}
 OPTIONAL_SAVE_SOURCES = {"google_trends", "news_top_bundle"}
 
 
-def summarize_run(mode, source_status, news_outcome, entries, db_unavailable, keyword_sources=None):
+def summarize_run(mode, source_status, news_outcome, entries, db_unavailable, keyword_sources=None,
+                  load_failed=None):
     """실행 결과를 OK / PARTIAL / FAILED 로 판정한다(순수 함수).
 
     - FAILED: 필수 DB 저장이 1건이라도 실패했다. DB 무응답으로 news_top 이 저장 없이 끝난
       경우(가드 생략으로 보이더라도 원인이 DB 장애)도 FAILED 다.
     - PARTIAL: 저장은 모두 됐지만 외부 사이트 수집 실패·선택 저장 실패·뉴스 예외가 있었다.
     - OK: 그 밖. 비활성 소스·의도된 news_top 가드 생략(last good 유지)은 정상이다.
+    load_failed: 모듈을 불러오지 못한 소스 {id: 예외 타입}. source_status 에 failed 로 들어 있어 PARTIAL 이 되고,
+    여기서는 코드 결함(사이트 응답 문제가 아님)을 구분해 결과 파일에 남긴다.
     """
     required_failed = []
     optional_failed = []
@@ -1257,6 +1267,7 @@ def summarize_run(mode, source_status, news_outcome, entries, db_unavailable, ke
         "news_top": news,
         # source 별 키워드 수집 결과와 수집 전 마지막 저장 시각(알림 단계의 source 별 판정용).
         "keyword_sources": keyword_sources or {},
+        "load_failed": dict(sorted((load_failed or {}).items())),
     }
 
 
@@ -1273,6 +1284,11 @@ def _emit_run_summary(summary):
     if summary["status"] == "FAILED":
         # GitHub Actions 주석 — run 화면 상단에 실패 이유가 보인다.
         print(f"::error title=crawler save failed::{line}")
+    if summary.get("load_failed"):
+        # 사이트 응답 문제가 아니라 코드 결함 — 실행이 PARTIAL 이어도 run 화면 상단에 드러낸다.
+        detail = ",".join(f"{k}:{v}" for k, v in summary["load_failed"].items())
+        logger.error("[run-summary] 모듈 불러오기 실패: %s", detail)
+        print(f"::error title=crawler module load failed::{detail}")
     for env_name, payload in (("GITHUB_STEP_SUMMARY", line + "\n"),
                               ("CRAWL_OUTCOME_PATH", json.dumps(summary, ensure_ascii=False))):
         path = os.getenv(env_name)
@@ -1308,7 +1324,8 @@ def _main(mode):
         raise SystemExit(f"Unknown mode: {mode!r} (allowed: full, news_top_only)")
     summary = summarize_run(mode, source_status, _news_top_outcome,
                             list(save_ledger.entries), save_ledger.db_unavailable,
-                            keyword_sources=_keyword_sources)
+                            keyword_sources=_keyword_sources,
+                            load_failed={**SCRAPER_LOAD_FAILED, **KEYWORD_LOAD_FAILED})
     _emit_run_summary(summary)
     return 0 if run_ok and summary["status"] != "FAILED" else 1
 
