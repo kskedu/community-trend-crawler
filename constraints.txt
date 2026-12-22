@@ -1,0 +1,51 @@
+# 운영 검증된 전체 의존성 고정(직접 + 간접) — Python 3.11 · pip install -r requirements.txt -c constraints.txt
+# 출처: 2026-12-22 15:19 KST 운영 crawl run 50989135695 「Install dependencies」 설치 목록(정상 수집 확인된 구성).
+# 갱신 절차(CLAUDE.md 「의존성 고정·갱신」): 3.11 새 venv 에서 갱신 → python -m ops.preflight --tests → 변경 이력 아래 기록 → PR.
+# 변경 이력:
+#   2026-12-22  최초 고정(46개 · 운영 설치 목록 그대로)
+aiohappyeyeballs==2.7.1
+aiohttp==3.14.5
+aiosignal==1.4.0
+annotated-types==0.8.0
+anyio==4.16.0
+attrs==26.1.0
+beautifulsoup4==4.12.3
+certifi==2026.11.20
+charset-normalizer==3.5.3
+deprecation==2.1.0
+frozenlist==1.8.0
+gotrue==2.12.4
+h11==0.16.0
+h2==4.4.1
+hpack==4.2.0
+httpcore==1.0.9
+httpx==0.28.1
+hyperframe==6.2.1
+idna==3.22
+imagehash==4.3.1
+lxml==5.1.0
+multidict==7.3.0
+numpy==2.4.6
+packaging==26.4
+Pillow==10.2.0
+postgrest==1.0.2
+propcache==0.5.4
+pydantic-core==2.50.5
+pydantic==2.14.4
+pyjwt==2.15.1
+python-dateutil==2.9.0.post0
+PyWavelets==1.9.0
+realtime==2.4.3
+requests==2.31.0
+scipy==1.17.1
+six==1.17.0
+soupsieve==4.1.6
+storage3==0.11.3
+strenum==0.4.15
+supabase==2.15.0
+supafunc==0.9.4
+typing-extensions==4.16.0
+typing-inspection==0.4.5
+urllib3==2.8.1
+websockets==14.2
+yarl==1.25.1
