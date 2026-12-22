@@ -81,7 +81,8 @@ def _is_stale_news_top_write(previous, new_issues):
 
 # 사이트별 모듈은 하나씩 불러온다(2026-12-22 #67 장애: 당근 모듈 한 파일의 문법 오류로 커뮤니티·키워드·뉴스
 # 전체 실행이 import 단계에서 멈췄다). 한 사이트 모듈의 문법·import·초기화 오류는 그 사이트만 '수집 실패'로
-# 남기고 나머지는 수집·저장한다 — 실행은 PARTIAL, 결과 파일 load_failed·::error 주석으로 드러난다(성공으로 숨기지 않음).
+# 남기고 나머지는 수집·저장한다. 모듈 실패는 사이트 응답 문제가 아니라 코드 결함이라 실행은 FAILED(종료 1) — 기존 연속 실패·복구
+# 알림(ops/crawl_alert.py)을 그대로 탄다. 결과 파일 load_failed·::error 주석으로 원인을 드러낸다.
 # 공통 모듈(db·news·processor·config)은 위에서 직접 import 한다: 그 오류는 실행 전체 실패가 맞다.
 SCRAPER_LOAD_FAILED = {}   # site_id -> 예외 타입명
 KEYWORD_LOAD_FAILED = {}   # source  -> 예외 타입명
@@ -1223,11 +1224,11 @@ def summarize_run(mode, source_status, news_outcome, entries, db_unavailable, ke
     """실행 결과를 OK / PARTIAL / FAILED 로 판정한다(순수 함수).
 
     - FAILED: 필수 DB 저장이 1건이라도 실패했다. DB 무응답으로 news_top 이 저장 없이 끝난
-      경우(가드 생략으로 보이더라도 원인이 DB 장애)도 FAILED 다.
+      경우(가드 생략으로 보이더라도 원인이 DB 장애)도 FAILED 다. 사이트 모듈을 불러오지 못한 코드 결함
+      (load_failed)도 FAILED 다 — 다른 사이트는 수집·저장됐지만 성공으로 숨기지 않고 장애 알림을 탄다.
     - PARTIAL: 저장은 모두 됐지만 외부 사이트 수집 실패·선택 저장 실패·뉴스 예외가 있었다.
     - OK: 그 밖. 비활성 소스·의도된 news_top 가드 생략(last good 유지)은 정상이다.
-    load_failed: 모듈을 불러오지 못한 소스 {id: 예외 타입}. source_status 에 failed 로 들어 있어 PARTIAL 이 되고,
-    여기서는 코드 결함(사이트 응답 문제가 아님)을 구분해 결과 파일에 남긴다.
+    load_failed: 모듈을 불러오지 못한 소스 {id: 예외 타입}(코드 결함). 결과 파일에 따로 남긴다.
     """
     required_failed = []
     optional_failed = []
@@ -1245,7 +1246,7 @@ def summarize_run(mode, source_status, news_outcome, entries, db_unavailable, ke
         news = "failed_db_unavailable"
         required_failed.append("news_issue_cache:news_top(db_unavailable)")
     fetch_failed = sorted(s for s, v in (source_status or {}).items() if v == "failed")
-    if required_failed:
+    if required_failed or load_failed:
         status = "FAILED"
     elif fetch_failed or optional_failed or news == "error":
         status = "PARTIAL"
@@ -1285,7 +1286,7 @@ def _emit_run_summary(summary):
         # GitHub Actions 주석 — run 화면 상단에 실패 이유가 보인다.
         print(f"::error title=crawler save failed::{line}")
     if summary.get("load_failed"):
-        # 사이트 응답 문제가 아니라 코드 결함 — 실행이 PARTIAL 이어도 run 화면 상단에 드러낸다.
+        # 사이트 응답 문제가 아니라 코드 결함 — 원인을 run 화면 상단에 드러낸다(실행은 FAILED).
         detail = ",".join(f"{k}:{v}" for k, v in summary["load_failed"].items())
         logger.error("[run-summary] 모듈 불러오기 실패: %s", detail)
         print(f"::error title=crawler module load failed::{detail}")

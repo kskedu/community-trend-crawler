@@ -169,10 +169,16 @@ def build_message(decision, state, outcome, history, auth, run_url):
             kinds = ", ".join(f"{k} {v}건" for k, v in sorted((outcome.get("failure_kinds") or {}).items())) or "-"
             failed = str(len(outcome.get("required_save_failed") or []))
             db_down = "예" if outcome.get("db_unavailable") else "아니오"
+        load_failed = (outcome or {}).get("load_failed") or {}
+        if load_failed:  # 사이트 모듈 불러오기 실패(코드 결함) — 다른 사이트는 수집·저장됐다
+            this_run = ("사이트 모듈 불러오기 실패(코드 결함 · 다른 사이트는 수집·저장됨): "
+                        + ", ".join(f"{k} {v}" for k, v in sorted(load_failed.items())))
+        else:
+            this_run = "필수 DB 저장 실패" if state == "FAILED" else "실패(원인 미상·결과 파일 없음)"
         lines = [
             "🚨 [StartHub] 크롤러 2회 연속 실패",
             "",
-            f"이번 실행: {'필수 DB 저장 실패' if state == 'FAILED' else '실패(원인 미상·결과 파일 없음)'}",
+            f"이번 실행: {this_run}",
             "직전 실행: 실패(원인은 해당 실행 로그에서 확인 — DB 외 실패일 수 있음)",
             f"실패 저장: {failed}건 · 분류: {kinds}",
             f"DB 응답 없음 판정: {db_down}",

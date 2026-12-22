@@ -39,7 +39,8 @@ jobs:
           cache: "pip"
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        # 간접 의존성까지 운영 검증 버전으로 고정(constraints.txt · 2026-12-22). 갱신은 CLAUDE.md 절차로.
+        run: pip install -r requirements.txt -c constraints.txt
 
       - name: Run Naver press popular collector
         env:

@@ -92,6 +92,17 @@ class DependencyTest(unittest.TestCase):
         self.assertEqual(pins.get("requests"), "2.31.0")
         self.assertIn("PyYAML", pins)   # requirements-dev.txt 도 읽는다
 
+    def test_constraints_pin_indirect_dependencies(self):
+        # 간접 의존성(예: soupsieve·numpy)까지 운영 검증 버전으로 고정하고, 검사 대상에 넣는다(2026-12-22).
+        pins = preflight.pinned_requirements()
+        for name in ("soupsieve", "numpy", "httpx", "urllib3"):
+            self.assertIn(name, pins)
+
+    def test_workflows_install_with_constraints(self):
+        for rel in preflight.WORKFLOWS:
+            with open(os.path.join(preflight.ROOT, rel), encoding="utf-8") as f:
+                self.assertIn("pip install -r requirements.txt -c constraints.txt", f.read(), rel)
+
     def test_mismatch_and_missing_reported(self):
         def version_of(name):
             if name == "absent":

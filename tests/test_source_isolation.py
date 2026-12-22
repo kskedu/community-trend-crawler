@@ -5,7 +5,7 @@ import 단계에서 멈춰 커뮤니티·키워드·뉴스 전체가 수집되�
 
 - 사이트(스크래퍼·키워드) 모듈의 문법·import·클래스·초기화 오류는 그 소스만 제외한다.
 - 제외된 소스는 '수집 실패'(운영 중단 사이트는 skipped)로 남고 나머지는 수집·저장한다.
-- 실행은 성공으로 숨기지 않는다: PARTIAL + 결과 파일 load_failed + ::error 주석.
+- 실행은 성공으로 숨기지 않는다: FAILED(종료 1 · 기존 연속 실패 알림 경로) + 결과 파일 load_failed + ::error 주석.
 - 키워드 소스의 불러오기 실패는 source 별 장애 알림 대상(_keyword_sources)에 들어간다.
 
 실제 Supabase·외부 사이트는 호출하지 않는다.
@@ -110,7 +110,7 @@ class RunWithLoadFailureTest(unittest.TestCase):
 
 
 class MainWithKeywordLoadFailureTest(unittest.TestCase):
-    def test_partial_not_ok_and_reported(self):
+    def test_failed_not_ok_and_reported(self):
         daum = MagicMock(); daum.source = "daum"; daum.active = True
         daum.scrape.return_value = [{"keyword": "k", "url": "u"}]
         out = io.StringIO()
@@ -129,14 +129,25 @@ class MainWithKeywordLoadFailureTest(unittest.TestCase):
                 code = main_module._main("news_top_only")
             with open(path, encoding="utf-8") as f:
                 data = json.load(f)
-        self.assertEqual(code, 0)                           # 저장 실패가 아니라 종료 코드 0
-        self.assertEqual(data["status"], "PARTIAL")         # 그러나 OK 로 숨기지 않는다
+        self.assertEqual(code, 1)                           # 코드 결함 — 실행 실패로 드러낸다
+        self.assertEqual(data["status"], "FAILED")          # 기존 연속 실패 알림 경로
+        self.assertEqual(data["required_save_failed"], [])  # 저장 자체는 실패하지 않았다
         self.assertEqual(data["load_failed"], {"daangn": "SyntaxError"})
         self.assertIn("daangn", data["fetch_failed"])
         self.assertEqual(data["keyword_sources"]["daangn"]["status"], "failed")  # source 별 알림 대상
         self.assertEqual(prev.call_args[0][0], ["daum", "daangn"])
         self.assertIn("::error title=crawler module load failed::daangn:SyntaxError", out.getvalue())
         self.assertIn("모듈 불러오기 실패: daangn:SyntaxError", "\n".join(logs.output))
+
+    def test_down_alert_names_module_failure(self):
+        from ops import crawl_alert
+        msg = crawl_alert.build_message("DOWN", "FAILED", {"load_failed": {"daangn": "SyntaxError"},
+                                        "required_save_failed": [], "failure_kinds": {}},
+                                        [("failure", "2026-12-22T06:17:07Z")], "ok", None)
+        self.assertIn("이번 실행: 사이트 모듈 불러오기 실패(코드 결함 · 다른 사이트는 수집·저장됨): daangn SyntaxError", msg)
+        plain = crawl_alert.build_message("DOWN", "FAILED", {"required_save_failed": ["x"], "failure_kinds": {}},
+                                          [], "ok", None)
+        self.assertIn("이번 실행: 필수 DB 저장 실패", plain)
 
     def test_no_load_failure_keeps_ok_and_empty_field(self):
         summary = main_module.summarize_run("full", {"clien": "ok"}, "saved",

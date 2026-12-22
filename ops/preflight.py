@@ -12,7 +12,7 @@ import 단계에서 멈췄다. 이 검사는 **운영과 같은 Python** 으로 
   2. 문법: 저장소의 모든 .py(시험 포함)를 이 Python 으로 compile 한다(.pyc 를 쓰지 않는다).
   3. import: 실행 진입점(main·ops.crawl_alert·news_naver_press)과 패키지의 모든 모듈을 import 하고,
      main 의 사이트 모듈 불러오기 실패가 0 인지 본다(운영은 실패한 사이트만 빼고 돌지만 merge 전엔 0 이어야 한다).
-  4. 의존성: requirements*.txt 의 고정(==) 버전과 설치 버전이 같다.
+  4. 의존성: requirements*.txt·constraints.txt(간접 의존성 포함 운영 검증 구성)의 고정(==) 버전과 설치 버전이 같다.
   5. (--tests) 전체 unittest.
 
 네트워크·DB 를 호출하지 않는다(모듈 import 만). 종료 코드 0 = 통과, 1 = 실패, 2 = 다른 Python 으로 실행.
@@ -29,7 +29,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORKFLOWS = (".github/workflows/crawl.yml", ".github/workflows/naver-press-popular.yml")
 PACKAGES = ("db", "keywords", "news", "news_naver_press", "ops", "processor", "scrapers")
 ENTRY_MODULES = ("config", "models", "main", "ops.crawl_alert", "news_naver_press.__main__")
-REQUIREMENTS = ("requirements.txt", "requirements-dev.txt")
+REQUIREMENTS = ("requirements.txt", "requirements-dev.txt", "constraints.txt")
 _SKIP_DIRS = {".git", ".venv", "venv", "__pycache__", "node_modules"}
 
 

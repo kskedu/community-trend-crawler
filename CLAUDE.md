@@ -25,8 +25,17 @@ full 실행은 로컬 3.12 시험을 통과한 f-string(식 안 백슬래시)이
 ```
 
 - 다른 Python 으로 실행하면 종료 코드 2로 거부한다(3.12 통과는 운영 통과가 아니다). 전체 시험을 3.11·3.12 둘 다 돌릴 필요는 없다 — 3.11 한 번.
-- 로컬 3.11: Homebrew `python@3.11` 로 venv 를 만들고 `pip install -r requirements-dev.txt`.
-- **간접 의존성은 고정돼 있지 않다**: 운영은 실행마다 `requirements.txt` 를 새로 설치해 직접 고정 7개 밖(soupsieve·numpy·httpx 계열 등)은 그날 최신판이다. 로컬 venv 가 오래되면 운영과 달라진다(12-22 확인: 3.12 로컬 soupsieve 2.9.1 ↔ 운영 4.1.6). 운영 설치 목록은 crawl run 로그 「Install dependencies」의 `Successfully installed` 줄.
+- 로컬 3.11: Homebrew `python@3.11` 로 venv 를 만들고 `pip install -r requirements-dev.txt -c constraints.txt`.
+- **PR 본문 체크리스트**(`.github/pull_request_template.md`)에 preflight 결과(HEAD·Python·통과 줄)를 붙인다 — 결과 없는 crawler PR 은 merge 하지 않는다(MAIN GO 요청 때 함께 확인).
+
+### 의존성 고정·갱신 (2026-12-22)
+
+- 운영·로컬 모두 `pip install -r requirements.txt -c constraints.txt`. `constraints.txt` = 직접+간접 46개, 출처는 정상 운영 run 의 설치 목록(이력은 파일 머리말).
+  고정 전에는 간접 의존성이 실행마다 그날 최신판이었다(12-22 확인: 3.12 로컬 soupsieve 2.9.1 ↔ 운영 4.1.6) — 코드 변경 없이 운영이 바뀔 수 있었다.
+- 갱신(보안 패치·필요한 업데이트만): 3.11 새 venv → `requirements.txt` 만 설치(또는 해당 패키지만 올림) → `pip freeze` 로 `constraints.txt` 갱신 →
+  `python -m ops.preflight --tests` 통과 → 머리말 「변경 이력」 에 날짜·패키지·사유 → PR(MAIN GO) → merge 뒤 첫 운영 실행 결과 확인.
+  정기 점검은 별도 CI 없이 필요할 때 `pip list --outdated`(3.11 venv) 로 본다.
+- `requirements-dev.txt`(PyYAML)는 시험 전용이라 constraints 밖이다.
 
 ### 사이트 모듈 장애 격리 (2026-12-22)
 
@@ -36,7 +45,8 @@ full 실행은 로컬 3.12 시험을 통과한 f-string(식 안 백슬래시)이
 | 상황 | 실행 결과 |
 |---|---|
 | 정상 | `OK` |
-| 사이트 응답 실패·빈 결과 / 사이트 모듈 불러오기 실패 | `PARTIAL`(종료 0) — 모듈 실패는 결과 파일 `load_failed` + `::error title=crawler module load failed` 로 따로 드러난다. 키워드 모듈 실패는 source 별 장애 알림 대상에 들어간다 |
+| 사이트 응답 실패·빈 결과 | `PARTIAL`(종료 0) — 알림 단계에서는 정상(필수 저장 성공)으로 본다. 키워드 source 는 source 별 장애 알림 |
+| 사이트 모듈 불러오기 실패(코드 결함) | `FAILED`(종료 1) — **다른 사이트·키워드·뉴스는 수집·저장한 뒤** 실패로 끝내 기존 연속 실패·복구 알림을 탄다. 결과 파일 `load_failed` · `::error title=crawler module load failed` · 알림 문구에 모듈명 |
 | 의도된 중단(`PAUSED_SCRAPERS`·키워드 `active=False`) | `skipped` — 실패가 아니다 |
 | 필수 DB 저장 실패·DB 무응답 | `FAILED`(종료 1) |
 | 공통 모듈(db·news·processor·config·models) 오류 | 실행 전체 실패(결과 파일 없음 → 알림 단계는 '원인 미상 실패'로 센다) — 성공으로 숨기지 않는다 |
