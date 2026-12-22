@@ -123,6 +123,13 @@ SCRAPERS = [
     NatepannScraper(),
 ]
 
+# 운영 일시 중단(요청 자체를 보내지 않는다 · 코드·사이트 설정·기존 데이터 보존). 실행 요약에는 skipped 로 남는다.
+#   재활성화 = 이 표에서 지우기(+ StartHub app.html 메뉴 hidden 제거).
+PAUSED_SCRAPERS = {
+    # 2026-12-22 Owner 결정: 수집 서버(GitHub Actions 해외 IP)에서 403 · 약 90일 0건. 접근 제한 우회 안 함.
+    "todayhumor": "해외 실행 IP 403(접근 제한) — 공식 허용 경로 확보 전까지 중단",
+}
+
 # 키워드 스크래퍼 (검색엔진 실시간 키워드 → keyword_cache)
 KEYWORD_SCRAPERS = [
     DanawaKeywordScraper(),
@@ -142,6 +149,10 @@ def run(source_status=None):
         source_status = {}
 
     for scraper in SCRAPERS:
+        if scraper.site_id in PAUSED_SCRAPERS:
+            logger.info(f"[{scraper.site_id}] 운영 중단(skipped) — {PAUSED_SCRAPERS[scraper.site_id]}")
+            source_status[scraper.site_id] = "skipped"
+            continue
         logger.info(f"[{scraper.site_id}] 크롤링 시작")
         try:
             posts = scraper.scrape()

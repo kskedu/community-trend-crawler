@@ -106,7 +106,7 @@ community-trend-crawler/
 | 웃긴대학 | humoruniv | ✅ | |
 | 더쿠 | theqoo | ✅ | og:image |
 | SLR클럽 | slrclub | ✅ | EUC-KR, 자체 이미지 |
-| 오늘의유머 | todayhumor | ⚠️ | EUC-KR. 국내 IP 정상, GH Actions 등 해외 IP에서 403 가능 — 발생 시 source-level skipped, 전체 실패로 안 번짐 |
+| 오늘의유머 | todayhumor | ⏸ | **운영 중단(2026-12-22 Owner)** — GH Actions 해외 IP 403 으로 로그 보관 범위(약 90일) 0건. `main.py` `PAUSED_SCRAPERS` 로 요청 자체를 보내지 않고 skipped 기록. 코드·데이터 보존 · StartHub 메뉴 hidden. 우회 금지 · 공식 허용 경로가 생기면 표에서 지우고 메뉴 복원. (국내 IP 는 정상 · 페이지 charset 은 이제 UTF-8) |
 | 이토랜드 | etoland | ✅ | `/hit/list` (UTF-8). **썸네일 저장 안 함**(2026-12-07 · Play 가족 정책: 표본에서 속옷 화보·노출 강조 이미지 · 제목 규칙은 이미지를 못 거름 · og:image 추가 요청도 없음) |
 | 82쿡 | 82cook | ✅ | best_article.php |
 | 인스티즈 | instiz | ✅ | `/pt` 인기글. 2026-12 개편으로 인기글 행이 `tr#detour` → `tr#greenv`(조회수·추천 칸 없음 → 0, 댓글 수만) — 12-14까지 0건이었다. 두 구조 모두 읽고, 0건이면 「HTML 구조 변경 가능성」 경고. robots.txt 는 특정 AI 봇만 차단(`*` 허용) |

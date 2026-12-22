@@ -412,3 +412,24 @@ class TestReadPathLogsKindOnly(unittest.TestCase):
         self.assertEqual(text.count("kind=http_522"), 3)
         for leaked in (_SECRET, "DOCTYPE", "Error code", "supabase.co"):
             self.assertNotIn(leaked, text)
+
+
+class PausedScraperTest(__import__("unittest").TestCase):
+    def test_paused_site_not_fetched_and_skipped(self):
+        import main as m
+        from unittest.mock import patch, MagicMock
+        sc = MagicMock(); sc.site_id = "todayhumor"
+        other = MagicMock(); other.site_id = "clien"; other.scrape.return_value = []; other.last_status = "failed"
+        status = {}
+        with patch.object(m, "SCRAPERS", [sc, other]), patch.object(m, "KEYWORD_SCRAPERS", []), \
+                patch.object(m, "upsert_posts", return_value=0), patch.object(m, "run_news_briefing"):
+            m.run(status)
+        sc.scrape.assert_not_called()
+        other.scrape.assert_called_once()
+        self.assertEqual(status["todayhumor"], "skipped")
+
+    def test_todayhumor_paused_but_kept(self):
+        import main as m
+        self.assertIn("todayhumor", m.PAUSED_SCRAPERS)
+        self.assertIn("todayhumor", [s.site_id for s in m.SCRAPERS])   # 코드·등록은 보존
+        self.assertEqual(set(m.PAUSED_SCRAPERS), {"todayhumor"})        # 다른 사이트는 중단하지 않는다
