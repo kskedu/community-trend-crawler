@@ -102,7 +102,7 @@ def _load_sources(specs, failed):
 
 
 # 활성화된 스크래퍼 목록 (fmkorea: 봇 차단 430 비활성 · ddanzi: 제거)
-SCRAPERS = _load_sources([
+_SCRAPER_SPECS = [
     ("clien", "scrapers.clien", "ClienScraper"),
     ("ruliweb", "scrapers.ruliweb", "RuliwebScraper"),
     ("ppomppu", "scrapers.ppomppu", "PpomppuScraper"),
@@ -119,7 +119,10 @@ SCRAPERS = _load_sources([
     ("instiz", "scrapers.instiz", "InstizScraper"),
     ("ygosu", "scrapers.ygosu", "YgosuScraper"),
     ("natepann", "scrapers.natepann", "NatepannScraper"),
-], SCRAPER_LOAD_FAILED)
+]
+SCRAPERS = _load_sources(_SCRAPER_SPECS, SCRAPER_LOAD_FAILED)
+# 커뮤니티 사이트 id(결과 파일 site_status · 사이트별 장시간 장애 알림 대상). 키워드 source 는 keyword_sources 가 따로 맡는다.
+COMMUNITY_SITE_IDS = tuple(spec[0] for spec in _SCRAPER_SPECS)
 
 # 운영 일시 중단(요청 자체를 보내지 않는다 · 코드·사이트 설정·기존 데이터 보존). 실행 요약에는 skipped 로 남는다.
 #   재활성화 = 이 표에서 지우기(+ StartHub app.html 메뉴 hidden 제거).
@@ -1220,7 +1223,7 @@ OPTIONAL_SAVE_SOURCES = {"google_trends", "news_top_bundle"}
 
 
 def summarize_run(mode, source_status, news_outcome, entries, db_unavailable, keyword_sources=None,
-                  load_failed=None):
+                  load_failed=None, site_ids=()):
     """실행 결과를 OK / PARTIAL / FAILED 로 판정한다(순수 함수).
 
     - FAILED: 필수 DB 저장이 1건이라도 실패했다. DB 무응답으로 news_top 이 저장 없이 끝난
@@ -1229,6 +1232,8 @@ def summarize_run(mode, source_status, news_outcome, entries, db_unavailable, ke
     - PARTIAL: 저장은 모두 됐지만 외부 사이트 수집 실패·선택 저장 실패·뉴스 예외가 있었다.
     - OK: 그 밖. 비활성 소스·의도된 news_top 가드 생략(last good 유지)은 정상이다.
     load_failed: 모듈을 불러오지 못한 소스 {id: 예외 타입}(코드 결함). 결과 파일에 따로 남긴다.
+    site_ids: 커뮤니티 사이트 id — 결과 파일 site_status({id: ok·failed·skipped …})로 남겨 알림 단계가
+      사이트별 연속 실패를 본다(ops/crawl_alert.py site_alerts). 판정(OK·PARTIAL·FAILED)은 바꾸지 않는다.
     """
     required_failed = []
     optional_failed = []
@@ -1269,6 +1274,7 @@ def summarize_run(mode, source_status, news_outcome, entries, db_unavailable, ke
         # source 별 키워드 수집 결과와 수집 전 마지막 저장 시각(알림 단계의 source 별 판정용).
         "keyword_sources": keyword_sources or {},
         "load_failed": dict(sorted((load_failed or {}).items())),
+        "site_status": {s: (source_status or {})[s] for s in sorted(site_ids or ()) if s in (source_status or {})},
     }
 
 
@@ -1326,7 +1332,8 @@ def _main(mode):
     summary = summarize_run(mode, source_status, _news_top_outcome,
                             list(save_ledger.entries), save_ledger.db_unavailable,
                             keyword_sources=_keyword_sources,
-                            load_failed={**SCRAPER_LOAD_FAILED, **KEYWORD_LOAD_FAILED})
+                            load_failed={**SCRAPER_LOAD_FAILED, **KEYWORD_LOAD_FAILED},
+                            site_ids=COMMUNITY_SITE_IDS if mode == "full" else ())
     _emit_run_summary(summary)
     return 0 if run_ok and summary["status"] != "FAILED" else 1
 

@@ -44,6 +44,19 @@ Supabase Dashboard 의 Healthy 표시는 쓰지 않는다 — 실제 저장 성�
 - 비활성 source(active=False · 다나와·나무위키 등 의도된 중단)는 keyword_sources 에 없어 대상이 아니다.
 - 마지막 저장 시각을 읽지 못했거나(prev_known=false) 행이 없으면(첫 수집) 판정하지 않는다.
 
+커뮤니티 사이트별 장시간 장애 알림(2026-12-22 · PARTIAL 이 오래 방치되지 않게):
+- 사이트별 「연속 실패 횟수」를 실행마다 이어 간다. 알림 단계가 직전 full 실행이 남긴 artifact `crawl-site-streak`
+  (main 브랜치 최신 1개 · 2일 보관)를 읽어 이번 site_status 로 갱신하고, 새 횟수를 CRAWL_SITE_STREAK_PATH 에 써서
+  crawl.yml 이 같은 이름으로 다시 올린다. 추가 DB 조회·상시 프로세스·상태 저장소 없음(GitHub API 목록 1회 + 작은 zip 1개).
+- 횟수: failed → +1 · ok → 0 · skipped(의도된 운영 중단)·그 밖 → 그대로(실패도 성공도 아니다).
+  사이트 수집은 full 실행에서만 하므로 news_top_only 실행은 횟수를 바꾸지 않는다(site_status 가 비어 있다).
+- 장애: 횟수가 SITE_STREAK(3)에 처음 닿은 실행에서 1회(1시간 주기라 약 3시간). 복구: 횟수 3 이상이던 사이트가 ok → 1회.
+- 직전 기록을 읽지 못하면(조회 실패·만료·없음) 이번 실행부터 다시 센다(failed=1) — 알림이 영구히 빠지지 않고
+  늦거나(최대 3회 뒤) 한 번 더 갈 뿐이다(누락보다 중복). 이 경우 복구 알림은 근거가 없어 보내지 않는다.
+- 모듈 불러오기 실패(load_failed)는 실행 전체 FAILED 알림이 맡는다(그 사이트는 failed 로 같이 센다).
+- 실패 사이트는 실행마다 `::warning title=community sites failed` 로 run 화면에 남는다(알림과 별개).
+- 사용자 메뉴는 이 판정으로 자동 숨기지 않는다(수집 건수 감소만으로 숨김 금지 · Owner 12-22).
+
 표준 라이브러리만 쓴다.
 """
 import http.client
@@ -55,6 +68,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import io
+import zipfile
 from datetime import datetime, timedelta, timezone
 
 logger = logging.getLogger("crawl_alert")
@@ -257,6 +272,56 @@ def build_keyword_message(alerts, run_url):
     return "\n".join(lines)
 
 
+SITE_STREAK = 3
+SITE_ARTIFACT = "crawl-site-streak"
+SITE_LABELS = {"clien": "클리앙", "ruliweb": "루리웹", "ppomppu": "뽐뿌", "mlbpark": "엠팍", "bobaedream": "보배드림",
+               "inven": "인벤", "dcinside": "디시인사이드", "humoruniv": "웃긴대학", "82cook": "82쿡", "theqoo": "더쿠",
+               "slrclub": "SLR클럽", "todayhumor": "오늘의유머", "etoland": "이토랜드", "instiz": "인스티즈",
+               "ygosu": "와고", "natepann": "네이트판"}
+
+
+def site_alerts(site_status, prev_streak):
+    """(alerts, new_streak) — 순수 판정. prev_streak: 직전 연속 실패 횟수 {site: n} · 읽지 못했으면 None."""
+    known = isinstance(prev_streak, dict)
+    prev = prev_streak if known else {}
+    new, out = {}, []
+    if not isinstance(site_status, dict):
+        return out, dict(prev)
+    for site in sorted(set(prev) | set(site_status)):
+        before = prev.get(site, 0)
+        before = before if isinstance(before, int) and before >= 0 else 0
+        st = site_status.get(site)
+        if st == "failed":
+            new[site] = before + 1
+            if new[site] == SITE_STREAK:
+                out.append((site, "DOWN"))
+        elif st == "ok":
+            new[site] = 0
+            if known and before >= SITE_STREAK:
+                out.append((site, "RECOVERED"))
+        else:
+            new[site] = before
+    return out, new
+
+
+def build_site_message(alerts, run_url):
+    down = [s for s, d in alerts if d == "DOWN"]
+    rec = [s for s, d in alerts if d == "RECOVERED"]
+    lines = []
+    if down:
+        lines += [f"⚠️ [StartHub] 커뮤니티 사이트 수집 {SITE_STREAK}회 연속 실패(약 {SITE_STREAK}시간)", ""]
+        lines += [f"- {SITE_LABELS.get(s, s)}" for s in down]
+        lines += ["", "다른 사이트는 수집·저장됨. 화면은 마지막 수집 글을 그대로 보여 준다(메뉴 자동 숨김 없음). 복구 시 1회 알림."]
+    if rec:
+        if lines:
+            lines.append("")
+        lines += ["✅ [StartHub] 커뮤니티 사이트 수집 복구", ""]
+        lines += [f"- {SITE_LABELS.get(s, s)}: 이번 실행 수집 성공" for s in rec]
+    if run_url:
+        lines += ["", run_url]
+    return "\n".join(lines)
+
+
 # ── 외부 호출(테스트에서 urlopen 을 대체한다) ──────────────────────────────
 
 
@@ -279,6 +344,66 @@ def fetch_runs(api_url, repo, workflow, token, branch=""):
     if not isinstance(runs, list):
         raise HistoryError("bad_shape")
     return runs
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """artifact zip 은 저장소 주소로 302 한다 — 인증 헤더를 그 주소로 보내지 않도록 따라가지 않는다."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _gh_get(url, token, follow=True):
+    req = urllib.request.Request(url, headers={
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    })
+    opener = urllib.request.build_opener() if follow else urllib.request.build_opener(_NoRedirect)
+    return opener.open(req, timeout=HTTP_TIMEOUT_SECONDS)
+
+
+def fetch_prev_streak(api_url, repo, token, current_run_id, branch):
+    """직전 full 실행이 남긴 연속 실패 횟수 {site: n}. 없거나 믿을 수 없으면 HistoryError."""
+    url = f"{api_url}/repos/{repo}/actions/artifacts?name={urllib.parse.quote(SITE_ARTIFACT)}&per_page=10"
+    try:
+        with _gh_get(url, token) as r:
+            data = json.loads(r.read().decode("utf-8"))
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as e:
+        raise HistoryError(type(e).__name__) from None
+    arts = data.get("artifacts") if isinstance(data, dict) else None
+    if not isinstance(arts, list):
+        raise HistoryError("bad_shape")
+    cand = [a for a in arts if isinstance(a, dict) and not a.get("expired")
+            and (a.get("workflow_run") or {}).get("id") != current_run_id
+            and (a.get("workflow_run") or {}).get("head_branch") == branch]
+    if not cand:
+        raise HistoryError("no_previous")
+    a = max(cand, key=lambda a: a.get("created_at") or "")
+    try:
+        with _gh_get(a["archive_download_url"], token, follow=False) as r:
+            body = r.read()
+    except urllib.error.HTTPError as e:
+        loc = e.headers.get("Location") if e.code in (301, 302, 303, 307, 308) else None
+        if not loc:
+            raise HistoryError(f"artifact_http_{e.code}") from None
+        try:   # 302 저장소 주소는 인증 헤더 없이 받는다
+            with urllib.request.urlopen(loc, timeout=HTTP_TIMEOUT_SECONDS) as r:
+                body = r.read()
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as e2:
+            raise HistoryError(type(e2).__name__) from None
+    except (KeyError, urllib.error.URLError, OSError, http.client.HTTPException) as e:
+        raise HistoryError(type(e).__name__) from None
+    try:
+        with zipfile.ZipFile(io.BytesIO(body)) as z:
+            names = [n for n in z.namelist() if n.endswith(".json")]
+            doc = json.loads(z.read(names[0]).decode("utf-8"))
+    except (zipfile.BadZipFile, ValueError, KeyError, IndexError):
+        raise HistoryError("bad_artifact") from None
+    streak = doc.get("streak") if isinstance(doc, dict) else None
+    if not isinstance(streak, dict):
+        raise HistoryError("bad_artifact")
+    return streak
 
 
 def auth_health(supabase_url, key):
@@ -389,6 +514,38 @@ def run(env, now=None):
                                 build_keyword_message(kw_alerts, run_url))
         if kw_sent is False:
             print("::warning title=keyword alert not delivered::키워드 source 알림 전송 실패 — Telegram 미전달")
+    # 커뮤니티 사이트별 장시간 장애(연속 실패 횟수 · 사이트를 수집한 실행만 · main 브랜치만).
+    site_list, site_sent, site_reason = [], None, "-"
+    site_status = outcome.get("site_status") if outcome is not None else None
+    if isinstance(site_status, dict) and site_status and branch == alert_branch:
+        try:
+            prev_streak = fetch_prev_streak(env.get("GITHUB_API_URL", "https://api.github.com"),
+                                            env.get("GITHUB_REPOSITORY", ""), env.get("GITHUB_TOKEN", ""),
+                                            int(env.get("GITHUB_RUN_ID", "")), branch)
+            site_reason = "streak_loaded"
+        except (HistoryError, ValueError) as e:
+            prev_streak = None   # 다시 센다 — 영구 누락 방지(늦거나 한 번 더 갈 뿐)
+            site_reason = f"streak_restart:{e}" if isinstance(e, HistoryError) else "streak_restart:run_id"
+        site_list, new_streak = site_alerts(site_status, prev_streak)
+        path = env.get("CRAWL_SITE_STREAK_PATH")
+        if path:
+            try:
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump({"streak": new_streak, "run_id": env.get("GITHUB_RUN_ID", "")}, f)
+            except OSError:
+                print("::warning title=site streak not saved::연속 실패 횟수 저장 실패 — 다음 실행은 다시 센다")
+        if site_reason.startswith("streak_restart") and any(v == "failed" for v in site_status.values()):
+            print(f"::warning title=site streak restarted::직전 연속 실패 기록을 읽지 못해 다시 센다({site_reason})")
+    if site_list:
+        site_sent = send_telegram(env.get("TELEGRAM_BOT_TOKEN", ""), env.get("TELEGRAM_CHAT_ID", ""),
+                                  build_site_message(site_list, run_url))
+        if site_sent is False:
+            print("::warning title=site alert not delivered::커뮤니티 사이트 알림 전송 실패 — Telegram 미전달")
+    if isinstance(site_status, dict):
+        site_failed = sorted(s for s, v in site_status.items() if v == "failed")
+        if site_failed:
+            # 실행이 success(PARTIAL)여도 실패 사이트가 run 화면에 보이게 한다.
+            print(f"::warning title=community sites failed::{','.join(site_failed)}")
     if outcome is not None:
         kw_failed = sorted(s for s, v in (outcome.get("keyword_sources") or {}).items()
                            if isinstance(v, dict) and v.get("status") in ("failed", "save_failed"))
@@ -399,7 +556,9 @@ def run(env, now=None):
             f"history={','.join(c for c, _ in history[:3]) or '-'} "
             f"sent={'-' if sent is None else str(sent).lower()} "
             f"keyword={','.join(f'{s}:{d}' for s, d, _, _ in kw_alerts) or '-'} "
-            f"keyword_sent={'-' if kw_sent is None else str(kw_sent).lower()}")
+            f"keyword_sent={'-' if kw_sent is None else str(kw_sent).lower()} "
+            f"site={','.join(f'{s}:{d}' for s, d in site_list) or '-'} site_reason={site_reason} "
+            f"site_sent={'-' if site_sent is None else str(site_sent).lower()}")
     logger.info(line)
     path = env.get("GITHUB_STEP_SUMMARY")
     if path:
@@ -409,7 +568,8 @@ def run(env, now=None):
         except OSError:
             pass
     return {"state": state, "decision": decision, "reason": reason, "sent": sent,
-            "keyword_alerts": [(s, d) for s, d, _, _ in kw_alerts], "keyword_sent": kw_sent}
+            "keyword_alerts": [(s, d) for s, d, _, _ in kw_alerts], "keyword_sent": kw_sent,
+            "site_alerts": site_list, "site_sent": site_sent, "site_reason": site_reason}
 
 
 def main():

@@ -442,7 +442,11 @@ class TestCrawlWorkflow(unittest.TestCase):
 
     def test_alert_step(self):
         names = [s.get("name") for s in self.wf["jobs"]["crawl"]["steps"]]
-        self.assertEqual(names[-1], "Alert on repeated DB save failure")
+        # 알림 단계 뒤에는 사이트 연속 실패 횟수 업로드(알림 단계가 쓴 파일 · continue-on-error)만 온다 —
+        # 실행 결론에 영향을 주는 단계는 모두 알림 앞에 있어야 한다(2026-12-22 사이트별 장애 알림).
+        after = names[names.index("Alert on repeated DB save failure") + 1:]
+        self.assertEqual(after, ["Upload site failure streak"])
+        self.assertIs(self.steps["Upload site failure streak"]["continue-on-error"], True)
         s = self.steps["Alert on repeated DB save failure"]
         self.assertEqual(s["if"], "always()")
         self.assertIs(s["continue-on-error"], True)

@@ -45,7 +45,7 @@ full 실행은 로컬 3.12 시험을 통과한 f-string(식 안 백슬래시)이
 | 상황 | 실행 결과 |
 |---|---|
 | 정상 | `OK` |
-| 사이트 응답 실패·빈 결과 | `PARTIAL`(종료 0) — 알림 단계에서는 정상(필수 저장 성공)으로 본다. 키워드 source 는 source 별 장애 알림 |
+| 사이트 응답 실패·빈 결과 | `PARTIAL`(종료 0) — 알림 단계에서는 정상(필수 저장 성공)으로 본다. 키워드 source 는 source 별 장애 알림. 커뮤니티 사이트는 결과 파일 `site_status` 로 알림 단계가 사이트별 **연속 실패 횟수**를 이어 세어(artifact `crawl-site-streak` 최신 1개 · 2일 보관) **3회에 처음 닿을 때 1회·3회 이상이던 사이트의 첫 성공 1회** Telegram. skipped 는 횟수 그대로 · 직전 기록을 못 읽으면 1부터 다시 센다(영구 누락 대신 늦거나 1회 중복) · DB 조회 없음 · 메뉴 자동 숨김 없음. 실패 사이트는 실행마다 `::warning title=community sites failed` |
 | 사이트 모듈 불러오기 실패(코드 결함) | `FAILED`(종료 1) — **다른 사이트·키워드·뉴스는 수집·저장한 뒤** 실패로 끝내 기존 연속 실패·복구 알림을 탄다. 결과 파일 `load_failed` · `::error title=crawler module load failed` · 알림 문구에 모듈명 |
 | 의도된 중단(`PAUSED_SCRAPERS`·키워드 `active=False`) | `skipped` — 실패가 아니다 |
 | 필수 DB 저장 실패·DB 무응답 | `FAILED`(종료 1) |
