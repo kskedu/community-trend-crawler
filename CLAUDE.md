@@ -110,7 +110,7 @@ community-trend-crawler/
 | 이토랜드 | etoland | ✅ | `/hit/list` (UTF-8). **썸네일 저장 안 함**(2026-12-07 · Play 가족 정책: 표본에서 속옷 화보·노출 강조 이미지 · 제목 규칙은 이미지를 못 거름 · og:image 추가 요청도 없음) |
 | 82쿡 | 82cook | ✅ | best_article.php |
 | 인스티즈 | instiz | ✅ | `/pt` 인기글. 2026-12 개편으로 인기글 행이 `tr#detour` → `tr#greenv`(조회수·추천 칸 없음 → 0, 댓글 수만) — 12-14까지 0건이었다. 두 구조 모두 읽고, 0건이면 「HTML 구조 변경 가능성」 경고. robots.txt 는 특정 AI 봇만 차단(`*` 허용) |
-| 와고 | ygosu | ✅ | 베스트 daily |
+| 와고 | ygosu | ✅ | 베스트 daily. 2026-12 확인: 게시글 링크가 `/board/{게시판}/{번호}/` 로 바뀌어 예전 selector 는 광고 행 1건만 잡았다(12-15 무렵부터) — 번호 칸 공지·AD 제외 + 글 번호 링크만 · 조회·추천·댓글 칸 파싱 · 주소 쿼리 제거 |
 | 네이트판 | natepann | ✅ | UTF-8, 대문 '톡커들의 선택' Top 40 (talkerChoiceArea0/1) |
 | 에펨코리아 | fmkorea | ❌ | 봇 차단(430) |
 | 딴지일보 | ddanzi | ❌ | 제거 |
