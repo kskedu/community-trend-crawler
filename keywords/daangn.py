@@ -58,7 +58,10 @@ def _diag(html: str) -> str:
     has_heading = "인기 검색어" in text
     has_ssr = '"strategyKeywords":{' in text   # f-string 안 백슬래시는 Python 3.11 에서 SyntaxError(운영 runner 3.11)
     kind = m.group(1) if m else None
-    return f"(len={len(text)} heading={has_heading} ssr={has_ssr} type={kind})"
+    # 짧은 응답(12-22 len≈2000)이 어떤 화면인지 — 페이지 제목만(앞 60자 · 공백 정리). 차단·안내 화면 구분용.
+    t = re.search(r"<title[^>]*>(.*?)</title>", text, re.IGNORECASE | re.DOTALL)
+    title = " ".join(t.group(1).split())[:60] if t else None
+    return f"(len={len(text)} heading={has_heading} ssr={has_ssr} type={kind} title={title!r})"
 
 
 def parse_popular_keywords(html: str) -> List[Dict[str, str]]:

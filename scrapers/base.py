@@ -7,6 +7,7 @@ import requests
 from models import Post
 from scrapers.posted_at import now_kst
 from config import HEADERS, REQUEST_DELAY, REQUEST_TIMEOUT, RETRY_COUNT
+from scrapers.retry import retry_wait
 
 logger = logging.getLogger(__name__)
 
@@ -34,8 +35,11 @@ class BaseScraper(ABC):
                 return resp.text
             except Exception as e:
                 logger.warning(f"[{self.site_id}] fetch 실패 ({attempt+1}/{RETRY_COUNT}): {e}")
-                if attempt == RETRY_COUNT - 1:
+                wait = retry_wait(e, attempt)
+                if attempt == RETRY_COUNT - 1 or wait is None:
                     raise
+                if wait:
+                    time.sleep(wait)
         return ""
 
     def fetch_bytes(self, url: str, referer: str = None) -> bytes:
@@ -49,8 +53,11 @@ class BaseScraper(ABC):
                 return resp.content
             except Exception as e:
                 logger.warning(f"[{self.site_id}] fetch 실패 ({attempt+1}/{RETRY_COUNT}): {e}")
-                if attempt == RETRY_COUNT - 1:
+                wait = retry_wait(e, attempt)
+                if attempt == RETRY_COUNT - 1 or wait is None:
                     raise
+                if wait:
+                    time.sleep(wait)
         return b""
 
     def fetch_og_image(self, url: str) -> Optional[str]:
