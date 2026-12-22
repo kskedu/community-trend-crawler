@@ -53,6 +53,10 @@ full 실행은 로컬 3.12 시험을 통과한 f-string(식 안 백슬래시)이
 
 요청 timeout 은 사이트별 `REQUEST_TIMEOUT` 10초 × `RETRY_COUNT` 3회라 한 사이트 지연이 전체를 오래 막지 않는다(12-22 기준 최근 200회 실행 중앙 2.4분·90% 5.2분, job 한도 20분).
 
+**요청 재시도 기준(2026-12-22 · `scrapers/retry.py` `retry_wait`)**: 403·404 등 4xx 는 다시 보내지 않는다(접근 제한 우회 없음) ·
+429 는 `Retry-After`(초·HTTP 날짜, 없으면 5초)를 지켜 **1번만** 더 — 안내가 30초를 넘으면 그 사이트는 이번 수집을 포기하고 다음 정기 실행에 맡긴다 ·
+연결 timeout 은 1번만 더 · 5xx·읽기 timeout·연결 끊김은 기존처럼 3회. 사이트 fetch(`scrapers/base.py`)·키워드 fetch(`keywords/base.py`·`nate.py`) 공통.
+
 ## 트리거 방식 (2026-05-05~, 2026-07 단일화)
 
 정기 실행원은 **cron-job.org → GitHub `workflow_dispatch` API** 하나로 **단일화**한다.

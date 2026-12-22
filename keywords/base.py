@@ -4,6 +4,7 @@ from abc import ABC, abstractmethod
 from typing import List, Dict
 import requests
 from config import HEADERS, REQUEST_TIMEOUT, RETRY_COUNT
+from scrapers.retry import retry_wait
 
 logger = logging.getLogger(__name__)
 
@@ -31,8 +32,11 @@ class BaseKeywordScraper(ABC):
                 return resp.text
             except Exception as e:
                 logger.warning(f"[{self.source}] fetch 실패 ({attempt+1}/{RETRY_COUNT}): {e}")
-                if attempt == RETRY_COUNT - 1:
+                wait = retry_wait(e, attempt)
+                if attempt == RETRY_COUNT - 1 or wait is None:
                     raise
+                if wait:
+                    time.sleep(wait)
         return ""
 
     @abstractmethod
