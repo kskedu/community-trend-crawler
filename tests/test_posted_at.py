@@ -158,7 +158,25 @@ class RuliwebTest(ScraperFixtureBase):
     scraper_cls, fixture = RuliwebScraper, "ruliweb"
 
     def test_date_and_time_forms(self):
-        self.assertEqual(self.times(), [kst(2026, 12, 21), kst(2026, 12, 22, 3, 21), kst(2026, 12, 22, 0, 6)])
+        self.assertEqual(self.times(), [kst(2026, 12, 22, 10, 11), kst(2026, 12, 21), kst(2026, 12, 22, 0, 6)])
+
+    def test_humor_best_rows_dedup_and_counts(self):
+        # 상단 순위·목록에 같은 글 → 한 번 · 주소의 ?m= 쿼리 제거 · 「(1,117)」·「20,354」 숫자 · 빈 추천 0
+        posts = self.scrape()
+        self.assertEqual([p.title for p in posts], ["합성 제목1", "합성 제목2", "합성 제목3"])
+        self.assertEqual([p.source_url for p in posts], [
+            "https://bbs.ruliweb.com/best/board/300143/read/1001",
+            "https://bbs.ruliweb.com/best/board/300143/read/1002",
+            "https://bbs.ruliweb.com/best/board/300143/read/1003"])
+        self.assertEqual([(p.upvotes, p.comments, p.views) for p in posts], [(137, 1117, 20354), (9, 2, 249), (0, 0, 657)])
+
+    def test_fetches_humor_best_url(self):
+        with patch.object(RuliwebScraper, "fetch", return_value="<html></html>") as f, \
+                patch.object(RuliwebScraper, "_posted_now", return_value=NOW):
+            with self.assertLogs("scrapers.ruliweb", level="WARNING") as cm:
+                self.assertEqual(RuliwebScraper().scrape(), [])
+        self.assertEqual(f.call_args[0][0], "https://bbs.ruliweb.com/best/humor_only")
+        self.assertIn("HTML 구조 변경 가능성", "\n".join(cm.output))
 
 
 class PpomppuTest(ScraperFixtureBase):
@@ -319,10 +337,10 @@ class ModelAndRobustnessTest(unittest.TestCase):
         self.assertEqual(names[-1], "posted_at")
 
     def test_garbage_time_cell_does_not_break_collection(self):
-        html = ('<table><tr class="table_body best"><td class="subject"><a class="deco" href="/a">합성 제목하나</a></td>'
-                '<td class="time">??:??</td></tr>'
-                '<tr class="table_body best"><td class="subject"><a class="deco" href="/b">합성 제목둘</a></td>'
-                '<td class="time">09:00</td></tr></table>')
+        html = ('<table><tr class="table_body mode_list"><td class="subject"><a class="subject_link" href="/a">'
+                '<span class="text_over">합성 제목하나</span></a></td><td class="time">??:??</td></tr>'
+                '<tr class="table_body mode_list"><td class="subject"><a class="subject_link" href="/b">'
+                '<span class="text_over">합성 제목둘</span></a></td><td class="time">09:00</td></tr></table>')
         with patch.object(RuliwebScraper, "fetch", return_value=html), \
                 patch.object(RuliwebScraper, "_posted_now", return_value=NOW):
             posts = RuliwebScraper().scrape()
