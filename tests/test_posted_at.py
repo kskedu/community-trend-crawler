@@ -296,16 +296,20 @@ class SlrclubTest(ScraperFixtureBase):
 class YgosuTest(ScraperFixtureBase):
     scraper_cls, fixture = YgosuScraper, "ygosu"
 
-    def test_collected_ad_row_has_no_time(self):
-        # 현재 selector(a[href*='/board/best_article/'])는 광고 행만 잡는다 — 날짜 칸이 비어 None
+    def test_posts_only_no_notice_or_ad(self):
+        # 2026-12 게시글 링크 /board/{게시판}/{번호}/ — 공지·AD 행 제외(예전 selector 는 AD 1건만 잡았다)
         posts = self.scrape()
-        self.assertEqual([p.posted_at for p in posts], [None])
+        self.assertEqual([p.title for p in posts], ["합성 제목2", "합성 제목3"])
+        self.assertEqual([p.source_url for p in posts], ["https://ygosu.com/board/yeobgi/2156238/",
+                                                         "https://ygosu.com/board/yeobgi/2156277/"])
+        self.assertEqual([p.posted_at for p in posts], [kst(2026, 12, 21), kst(2026, 12, 22, 5, 25)])
+        self.assertEqual([(p.views, p.upvotes, p.comments) for p in posts], [(6799, 11, 20), (3530, 5, 2)])
 
-    def test_regular_rows_td_day_when_selector_matches(self):
-        # 일반 행 href 를 best_article 로 바꿔 selector 가 맞는 상황을 흉내 낸다: YY.MM.DD / HH:MM
-        raw = (FIX / "ygosu.html").read_text(encoding="utf-8").replace("/board/yeobgi/", "/board/best_article/yeobgi/")
-        posts = self.scrape(html_bytes=raw.encode())
-        self.assertEqual([p.posted_at for p in posts], [None, kst(2026, 12, 21), kst(2026, 12, 22, 5, 25)])
+    def test_ad_link_excluded_even_without_num_cell(self):
+        # 번호 칸이 바뀌어도 광고(/board/best_article/ad/…) 링크는 게시글로 쓰지 않는다
+        html = ('<table><tr><td class="tit"><a href="/board/best_article/ad/1645/?x=1">합성 광고 제목</a></td></tr>'
+                '<tr><td class="tit"><a href="/board/yeobgi/1/?x=1">합성 제목하나</a></td></tr></table>')
+        self.assertEqual([p.source_url for p in self.scrape(html_bytes=html.encode())], ["https://ygosu.com/board/yeobgi/1/"])
 
 
 class NoTimeSitesTest(ScraperFixtureBase):
