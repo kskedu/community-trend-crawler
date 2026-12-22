@@ -54,8 +54,11 @@ def _from_ssr(html: str) -> List[str]:
 def _diag(html: str) -> str:
     """실패 원인 구분용 표식만(본문·키워드 원문 없음) — 2026-12-21 12시경부터 GitHub 실행에서만 실패, 국내 회선은 정상."""
     m = re.search(r'"strategyKeywords":\{"keywords":\[[^\]]*\],"type":"([a-z_]{1,20})"', html or "")
-    return (f"(len={len(html or '')} heading={'인기 검색어' in (html or '')} "
-            f"ssr={'\"strategyKeywords\":{' in (html or '')} type={m.group(1) if m else None})")
+    text = html or ""
+    has_heading = "인기 검색어" in text
+    has_ssr = '"strategyKeywords":{' in text   # f-string 안 백슬래시는 Python 3.11 에서 SyntaxError(운영 runner 3.11)
+    kind = m.group(1) if m else None
+    return f"(len={len(text)} heading={has_heading} ssr={has_ssr} type={kind})"
 
 
 def parse_popular_keywords(html: str) -> List[Dict[str, str]]:
