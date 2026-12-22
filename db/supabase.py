@@ -1,5 +1,7 @@
+import hashlib
 import json
 import logging
+import os
 import time
 from datetime import datetime, timezone
 from typing import Callable, List, Dict, Optional
@@ -349,7 +351,35 @@ def _log_decay_shadow(posts: List[Post], now: datetime) -> None:
     logger.info("시간 감쇠 비교(그림자): " + " ".join(f"{k}={v}" for k, v in s.items()))
 
 
-def _select_rows_to_write(client, rows: List[dict], now: datetime) -> List[dict]:
+# ── 연속 실행 시뮬레이션용 입력 덤프(2026-12-22 · 관찰 전용) ─────────────────────────────────
+# 실행마다 「이번 수집 값 + 그 시점 DB 기존 값」을 GitHub Actions artifact 로만 남긴다(DB 호출·저장 동작 불변).
+#   후보 정책별 가상 저장 상태를 24시간 이어 가며 누적 저장량·노출 차이를 오프라인으로 계산하는 입력이다.
+#   URL·제목은 해시만 남긴다(공개 글이지만 변경 감지에 원문이 필요 없다). CRAWL_SIM_DUMP_PATH 가 없으면 아무것도 안 한다.
+def _h(v) -> str:
+    return hashlib.sha1(str(v if v is not None else "").encode("utf-8")).hexdigest()[:16]
+
+
+def _dump_sim_input(rows: List[dict], existing: Dict[str, dict], now: datetime, posted: Optional[Dict[str, str]]) -> None:
+    path = os.environ.get("CRAWL_SIM_DUMP_PATH")
+    if not path:
+        return
+    try:
+        posted = posted or {}
+
+        def vals(r):
+            return {"meta": _h("|".join(str(r.get(f) or "") for f in _SHADOW_META_FIELDS)), "site": r.get("source_site"),
+                    "up": _int0(r.get("upvotes")), "cm": _int0(r.get("comments")), "vw": _int0(r.get("views")),
+                    "sc": _float0(r.get("score"))}
+        doc = {"v": 1, "now": now.isoformat(),
+               "rows": [dict(vals(r), u=_h(r["source_url"]), posted_at=posted.get(r["source_url"])) for r in rows],
+               "existing": {_h(u): dict(vals(o), collected_at=o.get("collected_at")) for u, o in existing.items()}}
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(doc, f, ensure_ascii=False)
+    except Exception as e:  # 관찰 실패는 저장에 영향 없음
+        logger.warning("시뮬레이션 입력 기록 생략: %s", type(e).__name__)
+
+
+def _select_rows_to_write(client, rows: List[dict], now: datetime, posted: Optional[Dict[str, str]] = None) -> List[dict]:
     """신규·내용 변경·갱신 주기 도달 행만 남긴다. 조회 실패면 전부(기존 동작 — 저장 누락보다 재기록이 안전).
 
     남는 행이 0 이면 점수 1위 1행은 반드시 쓴다 — healthcheck 가 최신 collected_at 으로 수집 정지를 판정하므로
@@ -361,6 +391,7 @@ def _select_rows_to_write(client, rows: List[dict], now: datetime) -> List[dict]
     if existing is None:
         return rows
     _log_shadow(rows, existing, now)
+    _dump_sim_input(rows, existing, now, posted)
     selected = []
     for r in rows:
         old = existing.get(r["source_url"])
@@ -410,7 +441,8 @@ def upsert_posts(posts: List[Post]) -> Optional[int]:
 
     _log_decay_shadow(posts, now)
     total = len(rows)
-    rows = _select_rows_to_write(client, rows, now)
+    posted = {p.source_url: p.posted_at.isoformat() for p in posts if getattr(p, "posted_at", None)}
+    rows = _select_rows_to_write(client, rows, now, posted)
     logger.info(f"게시글 저장 대상: {len(rows)}/{total}건 (변경·신규·갱신 주기 도달분)")
 
     ok, res = _guarded_write(
