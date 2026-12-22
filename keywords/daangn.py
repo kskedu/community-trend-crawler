@@ -51,6 +51,13 @@ def _from_ssr(html: str) -> List[str]:
     return [d.get("keyword", "") for d in data if isinstance(d, dict) and isinstance(d.get("keyword"), str)]
 
 
+def _diag(html: str) -> str:
+    """실패 원인 구분용 표식만(본문·키워드 원문 없음) — 2026-12-21 12시경부터 GitHub 실행에서만 실패, 국내 회선은 정상."""
+    m = re.search(r'"strategyKeywords":\{"keywords":\[[^\]]*\],"type":"([a-z_]{1,20})"', html or "")
+    return (f"(len={len(html or '')} heading={'인기 검색어' in (html or '')} "
+            f"ssr={'\"strategyKeywords\":{' in (html or '')} type={m.group(1) if m else None})")
+
+
 def parse_popular_keywords(html: str) -> List[Dict[str, str]]:
     """인기 검색어 최대 10개. 화면 섹션이 우선, 없으면 같은 화면의 SSR 데이터.
 
@@ -68,7 +75,7 @@ def parse_popular_keywords(html: str) -> List[Dict[str, str]]:
         if len(keywords) >= MAX_KEYWORDS:
             break
     if not keywords:
-        raise RuntimeError("당근 인기검색어 파싱 실패 — HTML 구조 변경 가능성")
+        raise RuntimeError("당근 인기검색어 파싱 실패 — HTML 구조 변경 가능성 " + _diag(html))
     return keywords
 
 
