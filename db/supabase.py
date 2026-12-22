@@ -207,6 +207,111 @@ def _fetch_existing_posts(client, urls: List[str]) -> Optional[Dict[str, dict]]:
     return out
 
 
+# ── 저장 사유 그림자 집계(2026-12-22 · 관찰 전용) ────────────────────────────────────────
+# 저장 동작은 바꾸지 않는다. 실행마다 「왜 썼는가」 와 「후보 정책이었다면 몇 건 썼을까」 를 로그 한 줄씩 남겨
+#   저장 정책 개선(크롤러 쓰기 = WAL 약 57%)을 운영 실측으로 비교한다. 추가 DB 호출 없음 — 이미 읽은 기존 행만 쓴다.
+# 기존 행 1건은 아래 주 분류 중 정확히 하나에 들어간다(중복 합산 없음). 우선순위: meta > 수치 > score > refresh > skip.
+_SHADOW_META_FIELDS = ("title", "source_site", "image_url")
+_SHADOW_COUNT_FIELDS = ("upvotes", "comments", "views")
+_SHADOW_TOP_N = 60  # E: 점수 상위(화면 첫 노출 규모) 는 수치가 조금만 바뀌어도 쓴다
+
+
+def _int0(v) -> int:
+    try:
+        return int(v or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _float0(v) -> float:
+    try:
+        return float(v or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _views_material(new_v: int, old_v: int, abs_min: int, rel_min: float) -> bool:
+    d = abs(new_v - old_v)
+    return d >= abs_min and d >= rel_min * max(old_v, 1)
+
+
+def _classify_existing(r: dict, old: dict, now: datetime) -> str:
+    """기존 행 1건의 주 분류(관찰용). 반환값은 _SHADOW_CLASSES 중 하나."""
+    if any(not _same_value(f, r.get(f), old.get(f)) for f in _SHADOW_META_FIELDS):
+        return "meta"
+    changed = [f for f in _SHADOW_COUNT_FIELDS if not _same_value(f, r.get(f), old.get(f))]
+    if len(changed) >= 2:
+        return "multi"
+    if len(changed) == 1:
+        return changed[0] + "_only"
+    if not _same_value("score", r.get("score"), old.get("score")):
+        return "score_only"
+    seen = _parse_ts(old.get("collected_at"))
+    if seen is None or (now - seen).total_seconds() >= POST_REFRESH_SECONDS:
+        return "refresh"
+    return "skip"
+
+
+_SHADOW_CLASSES = ("meta", "multi", "upvotes_only", "comments_only", "views_only", "score_only", "refresh", "skip")
+
+
+def shadow_post_save_stats(rows: List[dict], existing: Dict[str, dict], now: datetime) -> Dict[str, int]:
+    """그림자 집계: 주 분류 건수 + 후보 정책별 예상 저장 건수(신규·healthcheck 1행 보장 포함).
+
+    정책(모두 신규·meta 변경·110분 refresh 는 지금처럼 쓴다):
+      A 현재(#62) · B 조회수는 Δ≥max(20, 10%) 일 때만(추천·댓글은 1 이상) · C 조회수 Δ≥max(50, 20%),
+      추천·댓글 Δ≥max(2, 10%) · E 점수 상위 _SHADOW_TOP_N 은 A, 나머지는 C ·
+      F A 에서 refresh 를 뺀 값(「본 시각」 을 행 밖에 둔다면 — 참고치, 지금 구조로는 불가).
+    """
+    stats = {k: 0 for k in _SHADOW_CLASSES}
+    stats.update(new=0, total=len(rows))
+    pol = {"A": 0, "B": 0, "C": 0, "E": 0, "F": 0}
+    top = {r["source_url"] for r in sorted(rows, key=lambda r: _float0(r.get("score")), reverse=True)[:_SHADOW_TOP_N]}
+    for r in rows:
+        old = existing.get(r["source_url"])
+        if old is None:
+            stats["new"] += 1
+            for k in pol:
+                pol[k] += 1
+            continue
+        cls = _classify_existing(r, old, now)
+        stats[cls] += 1
+        if cls == "skip":
+            continue
+        if cls in ("meta", "refresh"):
+            for k in ("A", "B", "C", "E"):
+                pol[k] += 1
+            if cls == "meta":
+                pol["F"] += 1
+            continue
+        pol["A"] += 1
+        pol["F"] += 1
+        nv, ov = _int0(r.get("views")), _int0(old.get("views"))
+        nu, ou = _int0(r.get("upvotes")), _int0(old.get("upvotes"))
+        nc, oc = _int0(r.get("comments")), _int0(old.get("comments"))
+        b = (nu != ou) or (nc != oc) or _views_material(nv, ov, 20, 0.10)
+        c = (_views_material(nu, ou, 2, 0.10) or _views_material(nc, oc, 2, 0.10)
+             or _views_material(nv, ov, 50, 0.20))
+        pol["B"] += int(b)
+        pol["C"] += int(c)
+        pol["E"] += int(True if r["source_url"] in top else c)
+    for k in pol:  # healthcheck 수집 신호 1행 보장(현재 동작과 같게)
+        if pol[k] == 0 and rows:
+            pol[k] = 1
+    stats.update({f"policy_{k}": v for k, v in pol.items()})
+    return stats
+
+
+def _log_shadow(rows: List[dict], existing: Dict[str, dict], now: datetime) -> None:
+    try:
+        s = shadow_post_save_stats(rows, existing, now)
+    except Exception as e:  # 관찰 실패는 저장에 영향을 주지 않는다
+        logger.warning("게시글 저장 사유 집계 생략: %s", type(e).__name__)
+        return
+    logger.info("게시글 저장 사유: " + " ".join(f"{k}={s[k]}" for k in ("total", "new") + _SHADOW_CLASSES))
+    logger.info("게시글 저장 정책 비교(그림자): " + " ".join(f"{k}={s['policy_' + k]}" for k in ("A", "B", "C", "E", "F")))
+
+
 def _select_rows_to_write(client, rows: List[dict], now: datetime) -> List[dict]:
     """신규·내용 변경·갱신 주기 도달 행만 남긴다. 조회 실패면 전부(기존 동작 — 저장 누락보다 재기록이 안전).
 
@@ -218,6 +323,7 @@ def _select_rows_to_write(client, rows: List[dict], now: datetime) -> List[dict]
     existing = _fetch_existing_posts(client, [r["source_url"] for r in rows])
     if existing is None:
         return rows
+    _log_shadow(rows, existing, now)
     selected = []
     for r in rows:
         old = existing.get(r["source_url"])

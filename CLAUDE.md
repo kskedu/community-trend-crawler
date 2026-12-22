@@ -159,6 +159,8 @@ community-trend-crawler/
   의미: `collected_at` = 「크롤러가 마지막으로 이 글을 확인·저장한 시각」으로, 매시 실행에서 늦어도 약 2시간마다 갱신 → 실시간·단기(3시간) range·15일 보존 기준 유지.
   수집 신호: 저장할 행이 0 이면 점수 1위 1행은 쓴다(healthcheck 최신 `collected_at` 판정 유지). 기존 행 조회 실패면 전부 저장(기존 동작).
   `created_at`(스크래퍼 now())·`content` 는 비교하지 않는다 — 본문만 바뀐 글은 갱신 주기에 반영된다.
+- **저장 사유 그림자 집계(2026-12-22, 관찰 전용)**: 기존 행 조회가 성공한 실행마다 로그 두 줄 — `게시글 저장 사유:`(신규·meta·수치별·score_only·refresh·skip, 행마다 하나의 분류) ·
+  `게시글 저장 정책 비교(그림자):`(A 현재 · B/C 조회수·수치 최소 변화 기준 · E 상위 60 차등 · F refresh 제외 참고치). 저장 동작·DB 호출은 바뀌지 않는다. 정책 변경은 이 실측으로 따로 결정한다.
 - **프론트 조회**: [StartHub/js/community.js](../StartHub/js/community.js)에서 `source_site` 필터 + `score/comments/views` 정렬
 
 ### keyword_cache
