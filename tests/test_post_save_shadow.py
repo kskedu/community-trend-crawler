@@ -83,5 +83,35 @@ class ShadowDoesNotChangeSelectionTest(unittest.TestCase):
         self.assertEqual([r["source_url"] for r in got], [rows[0]["source_url"]])
 
 
+
+class SimDumpTest(unittest.TestCase):
+    def test_dump_written_hashed_and_selection_unchanged(self):
+        import json, tempfile
+        same, changed, new = _row(1), _row(2, views=99), _row(4)
+        existing = [_old(same, 10), _old(_row(2), 10)]
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "sim.json")
+            with unittest.mock.patch.dict(os.environ, {"CRAWL_SIM_DUMP_PATH": path}):
+                got = db_supabase._select_rows_to_write(_Fake(existing), [same, changed, new], NOW,
+                                                        {new["source_url"]: "2026-12-22T10:00:00+09:00"})
+            doc = json.load(open(path, encoding="utf-8"))
+        self.assertEqual([r["source_url"] for r in got], [changed["source_url"], new["source_url"]])
+        self.assertEqual(len(doc["rows"]), 3)
+        self.assertEqual(len(doc["existing"]), 2)
+        self.assertEqual(doc["rows"][1]["vw"], 99)
+        self.assertEqual(doc["rows"][2]["posted_at"], "2026-12-22T10:00:00+09:00")
+        self.assertIsNone(doc["rows"][0]["posted_at"])
+        raw = json.dumps(doc, ensure_ascii=False)
+        self.assertNotIn(same["source_url"], raw)   # URL·제목 원문은 남기지 않는다
+        self.assertNotIn(same["title"], raw)
+        self.assertIn(doc["rows"][0]["u"], doc["existing"])  # 같은 해시로 기존 값과 짝지어진다
+
+    def test_no_env_no_file_and_error_does_not_block(self):
+        rows = [_row(1, views=99)]
+        existing = [_old(_row(1), 10)]
+        with unittest.mock.patch.dict(os.environ, {"CRAWL_SIM_DUMP_PATH": "/nonexistent-dir/x/sim.json"}):
+            got = db_supabase._select_rows_to_write(_Fake(existing), rows, NOW)
+        self.assertEqual(len(got), 1)
+
 if __name__ == "__main__":
     unittest.main()

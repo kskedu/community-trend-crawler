@@ -60,7 +60,7 @@ class UpsertUnchangedTest(unittest.TestCase):
                 return _Q()
 
         with unittest.mock.patch.object(db_supabase, "get_client", return_value=_C()), \
-                unittest.mock.patch.object(db_supabase, "_select_rows_to_write", side_effect=lambda c, rows, now: rows):
+                unittest.mock.patch.object(db_supabase, "_select_rows_to_write", side_effect=lambda c, rows, now, *a: rows):
             with self.assertLogs(db_supabase.logger, level="INFO") as cm:
                 n = db_supabase.upsert_posts(posts)
         return n, sent["rows"], "\n".join(cm.output)

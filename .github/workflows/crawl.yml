@@ -56,6 +56,7 @@ jobs:
         timeout-minutes: 20
         env:
           CRAWL_OUTCOME_PATH: ${{ runner.temp }}/crawl-outcome.json
+          CRAWL_SIM_DUMP_PATH: ${{ runner.temp }}/post-save-sim.json
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           NAVER_CLIENT_ID: ${{ secrets.NAVER_CLIENT_ID }}
@@ -65,6 +66,18 @@ jobs:
           NEWS_DIAG_COMPACT_FIELDS: ${{ vars.NEWS_DIAG_COMPACT_FIELDS || '' }}
           NEWS_DIAG_GROUNDING_REASON: ${{ vars.NEWS_DIAG_GROUNDING_REASON || '' }}
         run: python main.py "${{ steps.mode.outputs.RUN_MODE }}"
+
+      # 게시글 저장 정책 연속 실행 시뮬레이션 입력(2026-12-22 · 관찰 전용). DB 와 무관 — URL·제목은 해시만.
+      # 실행 결론에 영향 없게 continue-on-error · 파일이 없으면(news_top_only·조회 실패) 건너뛴다. 7일 뒤 자동 삭제.
+      - name: Upload post save simulation input
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: post-save-sim-${{ github.run_id }}
+          path: ${{ runner.temp }}/post-save-sim.json
+          if-no-files-found: ignore
+          retention-days: 7
 
       # DB 저장 실패 연속 알림(ops/crawl_alert.py). 크롤러가 실패해도 돌아야 하므로 always(),
       # 알림 단계 자체의 실패가 실행 결론을 바꾸지 않도록 continue-on-error(스크립트도 항상 0).
