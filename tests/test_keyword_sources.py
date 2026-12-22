@@ -284,3 +284,18 @@ class TestAlertRunIntegration(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DaangnFailureDiagTest(__import__("unittest").TestCase):
+    def test_failure_message_has_markers_only(self):
+        from keywords.daangn import parse_popular_keywords
+        html = '<html>"strategyKeywords":{"keywords":[],"type":"recent"} 비밀키워드</html>'
+        with self.assertRaises(RuntimeError) as cm:
+            parse_popular_keywords(html)
+        msg = str(cm.exception)
+        self.assertIn("HTML 구조 변경 가능성", msg)
+        self.assertIn(f"len={len(html)}", msg)
+        self.assertIn("heading=False", msg)
+        self.assertIn("ssr=True", msg)
+        self.assertIn("type=recent", msg)
+        self.assertNotIn("비밀키워드", msg)   # 본문·키워드 원문은 남기지 않는다

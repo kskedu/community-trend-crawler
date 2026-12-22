@@ -97,7 +97,7 @@ community-trend-crawler/
 | 사이트 | ID | 상태 | 비고 |
 |---|---|---|---|
 | 클리앙 | clien | ✅ | og:image |
-| 루리웹 | ruliweb | ✅ | |
+| 루리웹 | ruliweb | ✅ | `/best/humor_only`(유머 베스트 · 상단 순위 `tr.best_top_row` + 목록 `tr.mode_list`, 같은 글 1회 · 주소 쿼리 제거). 2026-12 확인: 예전 `/best/board/300143` 은 일반 「유게 잡담」 목록으로 열려 끼워 넣은 베스트 3건뿐이었다(약 한 달 이상 0~3건) |
 | 뽐뿌 | ppomppu | ✅ | hot.php 전체 인기글 |
 | 엠팍 | mlbpark | ✅ | |
 | 보배드림 | bobaedream | ✅ | |
