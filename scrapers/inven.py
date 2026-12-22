@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import List
 from bs4 import BeautifulSoup
 from scrapers.base import BaseScraper
+from scrapers.posted_at import first_posted_at, el_text
 from models import Post
 from config import MAX_POSTS_PER_SITE
 
@@ -20,6 +21,7 @@ class InvenScraper(BaseScraper):
         try:
             html = self.fetch(HOT_URL)
             soup = BeautifulSoup(html, "html.parser")
+            now = self._posted_now()
 
             # /board/게임명/숫자/숫자 패턴인 게시글 링크만
             board_pattern = re.compile(r'/board/\w+/\d+/\d+')
@@ -39,6 +41,10 @@ class InvenScraper(BaseScraper):
                 comments_match = re.search(r'\[(\d+)\]', raw)
                 comments = int(comments_match.group(1)) if comments_match else 0
 
+                # 행 = div.list-common(자기 행의 .date 만 읽는다). 메뉴·프로모션 링크는 행이 없어 None
+                row = a.find_parent("div", class_="list-common")
+                posted_at = first_posted_at([el_text(row.select_one("div.date"))], now) if row else None
+
                 posts.append(Post(
                     title=title,
                     source_url=url,
@@ -48,6 +54,7 @@ class InvenScraper(BaseScraper):
                     comments=comments,
                     views=0,
                     created_at=datetime.now(),
+                    posted_at=posted_at,
                 ))
                 if len(posts) >= MAX_POSTS_PER_SITE:
                     break

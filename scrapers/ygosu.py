@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import List
 from bs4 import BeautifulSoup
 from scrapers.base import BaseScraper
+from scrapers.posted_at import first_posted_at, el_text
 from models import Post
 from config import MAX_POSTS_PER_SITE
 
@@ -19,6 +20,7 @@ class YgosuScraper(BaseScraper):
         try:
             html = self.fetch(f"{BASE_URL}/board/best_article/?type=daily&type2=group0")
             soup = BeautifulSoup(html, "html.parser")
+            now = self._posted_now()
 
             seen_urls = set()
 
@@ -55,6 +57,8 @@ class YgosuScraper(BaseScraper):
                     if m:
                         comments = int(m.group())
 
+                posted_at = first_posted_at([el_text(row.select_one("td.day"))], now)
+
                 posts.append(Post(
                     title=title,
                     source_url=url,
@@ -64,6 +68,7 @@ class YgosuScraper(BaseScraper):
                     comments=comments,
                     views=0,
                     created_at=datetime.now(),
+                    posted_at=posted_at,
                 ))
 
                 if len(posts) >= MAX_POSTS_PER_SITE:

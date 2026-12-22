@@ -3,6 +3,7 @@ from datetime import datetime
 from typing import List
 from bs4 import BeautifulSoup
 from scrapers.base import BaseScraper
+from scrapers.posted_at import first_posted_at, el_text
 from models import Post
 from config import MAX_POSTS_PER_SITE
 
@@ -18,6 +19,7 @@ class BobaedreamScraper(BaseScraper):
         try:
             content = self.fetch_bytes(f"{BASE_URL}/list?code=best")
             soup = BeautifulSoup(content, "html.parser")
+            now = self._posted_now()
 
             for a in soup.select("a.bsubject")[:MAX_POSTS_PER_SITE]:
                 title = a.get("title") or a.get_text(strip=True)
@@ -32,6 +34,8 @@ class BobaedreamScraper(BaseScraper):
                 comments = self._int(row.select_one(".replyCnt, .replyNum") if row else None)
                 views = self._int(row.select_one(".hit") if row else None)
 
+                posted_at = first_posted_at([el_text(row.select_one("td.date"))], now) if row else None
+
                 posts.append(Post(
                     title=title,
                     source_url=url,
@@ -41,6 +45,7 @@ class BobaedreamScraper(BaseScraper):
                     comments=comments,
                     views=views,
                     created_at=datetime.now(),
+                    posted_at=posted_at,
                 ))
 
         except Exception as e:

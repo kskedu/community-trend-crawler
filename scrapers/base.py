@@ -5,6 +5,7 @@ from abc import ABC, abstractmethod
 from typing import List, Optional
 import requests
 from models import Post
+from scrapers.posted_at import now_kst
 from config import HEADERS, REQUEST_DELAY, REQUEST_TIMEOUT, RETRY_COUNT
 
 logger = logging.getLogger(__name__)
@@ -19,6 +20,10 @@ class BaseScraper(ABC):
         # scrape() 내부에서 예외를 삼키고 빈 리스트를 반환하는 경우, 이 값으로
         # main.py가 failed/skipped를 구분한다. 기본 "failed" — skipped는 scraper가 직접 설정.
         self.last_status = "failed"
+
+    def _posted_now(self):
+        """게시 시각 해석의 기준 시각(KST). 시험에서 patch 한다."""
+        return now_kst()
 
     def fetch(self, url: str) -> str:
         for attempt in range(RETRY_COUNT):

@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import List
 from bs4 import BeautifulSoup
 from scrapers.base import BaseScraper
+from scrapers.posted_at import first_posted_at, el_text
 from models import Post
 from config import MAX_POSTS_PER_SITE
 
@@ -19,6 +20,7 @@ class HumorunivScraper(BaseScraper):
         try:
             content = self.fetch_bytes(f"{BASE_URL}/board/humor/board_best.html")
             soup = BeautifulSoup(content, "html.parser")
+            now = self._posted_now()
 
             for a in soup.select('a[href*="read.html"]')[:MAX_POSTS_PER_SITE]:
                 # 댓글수/추천수 브래킷 제거
@@ -39,6 +41,10 @@ class HumorunivScraper(BaseScraper):
                     src = img_el.get("src", "")
                     image_url = ("https:" + src) if src.startswith("//") else src or None
 
+                d_el = row.select_one(".w_date") if row else None
+                t_el = row.select_one(".w_time") if row else None
+                posted_at = first_posted_at([f"{el_text(d_el) or ''} {el_text(t_el) or ''}".strip()], now)
+
                 # 추천수 파싱
                 upvotes_match = re.search(r'추천\s*\+(\d+)', a.get_text())
                 upvotes = int(upvotes_match.group(1)) if upvotes_match else 0
@@ -55,6 +61,7 @@ class HumorunivScraper(BaseScraper):
                     comments=comments,
                     views=0,
                     created_at=datetime.now(),
+                    posted_at=posted_at,
                 ))
 
         except Exception as e:

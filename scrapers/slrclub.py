@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import List
 from bs4 import BeautifulSoup
 from scrapers.base import BaseScraper
+from scrapers.posted_at import first_posted_at, el_text
 from models import Post
 from config import MAX_POSTS_PER_SITE
 
@@ -21,6 +22,7 @@ class SlrclubScraper(BaseScraper):
         try:
             content = self.fetch_bytes(f"{BASE_URL}/bbs/zboard.php?id=hot_article")
             soup = BeautifulSoup(content, "html.parser")
+            now = self._posted_now()
 
             og_count = 0
             for a in soup.select('a[href*="vx2.php"]'):
@@ -50,6 +52,8 @@ class SlrclubScraper(BaseScraper):
                     image_url = self._fetch_slr_image(url)
                     og_count += 1
 
+                posted_at = first_posted_at([el_text(row.select_one("td.list_date"))], now) if row else None
+
                 posts.append(Post(
                     title=title,
                     source_url=url,
@@ -59,6 +63,7 @@ class SlrclubScraper(BaseScraper):
                     comments=comments,
                     views=views,
                     created_at=datetime.now(),
+                    posted_at=posted_at,
                 ))
                 if len(posts) >= MAX_POSTS_PER_SITE:
                     break

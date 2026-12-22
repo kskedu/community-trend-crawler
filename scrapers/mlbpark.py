@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import List
 from bs4 import BeautifulSoup
 from scrapers.base import BaseScraper
+from scrapers.posted_at import first_posted_at, el_text
 from models import Post
 from config import MAX_POSTS_PER_SITE
 
@@ -23,6 +24,7 @@ class MlbparkScraper(BaseScraper):
             raw = self.fetch_bytes(f"{BASE_URL}/mp/best.php")
             html = raw.decode("utf-8", errors="replace")
             soup = BeautifulSoup(html, "html.parser")
+            now = self._posted_now()
 
             for a in soup.select('a[href*="/mp/b.php?b="][href*="id="]'):
                 title = a.get_text(strip=True)
@@ -38,6 +40,9 @@ class MlbparkScraper(BaseScraper):
                 comments = self._int(item.select_one(".replyNum, .reply") if item else None)
                 views = self._int(item.select_one(".hit, .viewNum") if item else None)
 
+                row = a.find_parent("tr")
+                posted_at = first_posted_at([el_text(row.select_one("span.date, td.date"))], now) if row else None
+
                 posts.append(Post(
                     title=title,
                     source_url=url,
@@ -47,6 +52,7 @@ class MlbparkScraper(BaseScraper):
                     comments=comments,
                     views=views,
                     created_at=datetime.now(),
+                    posted_at=posted_at,
                 ))
                 if len(posts) >= MAX_POSTS_PER_SITE:
                     break

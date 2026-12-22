@@ -5,6 +5,7 @@ from typing import List
 from urllib.parse import urljoin
 from bs4 import BeautifulSoup
 from scrapers.base import BaseScraper
+from scrapers.posted_at import first_posted_at, el_text
 from models import Post
 from config import MAX_POSTS_PER_SITE
 
@@ -21,6 +22,7 @@ class EtolandScraper(BaseScraper):
         try:
             html = self.fetch(HIT_URL)
             soup = BeautifulSoup(html, "html.parser")
+            now = self._posted_now()
 
             # 새 etoland 구조: /hit/{board}/view/{slug}-{id}
             candidates = soup.select('a[href*="/hit/"][href*="/view/"]')
@@ -67,6 +69,12 @@ class EtolandScraper(BaseScraper):
                 #   이토랜드 인기글 썸네일 표본에서 속옷 화보·노출 강조 이미지가 나왔고, 제목 차단 규칙은
                 #   이미지를 거르지 못한다. 글·제목은 그대로 수집하고(제목은 trend_block_keywords 로 거른다)
                 #   앱은 사이트 기본 그림을 보여 준다. 리스트 img·og:image 추가 요청 모두 하지 않는다.
+                # 캡션 행의 직계 span 중 시각 표기('N시간전'·날짜)로 읽히는 첫 값
+                posted_at = None
+                if caption:
+                    posted_at = first_posted_at(
+                        [el_text(sp) for sp in caption.find_all("span", recursive=False)], now)
+
                 posts.append(Post(
                     title=title,
                     source_url=url,
@@ -76,6 +84,7 @@ class EtolandScraper(BaseScraper):
                     comments=comments,
                     views=views,
                     created_at=datetime.now(),
+                    posted_at=posted_at,
                 ))
 
                 if len(posts) >= MAX_POSTS_PER_SITE:
