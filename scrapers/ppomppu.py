@@ -3,6 +3,7 @@ from datetime import datetime
 from typing import List
 from bs4 import BeautifulSoup
 from scrapers.base import BaseScraper
+from scrapers.posted_at import first_posted_at, el_text
 from models import Post
 from config import MAX_POSTS_PER_SITE
 
@@ -18,6 +19,7 @@ class PpomppuScraper(BaseScraper):
         try:
             html = self.fetch(f"{BASE_URL}/hot.php")
             soup = BeautifulSoup(html, "html.parser")
+            now = self._posted_now()
 
             for item in soup.select("tr.baseList, tr.bbs_new")[:MAX_POSTS_PER_SITE]:
                 title_el = item.select_one("a.baseList-title, .baseList-title a, td.baseList-title a")
@@ -49,6 +51,9 @@ class PpomppuScraper(BaseScraper):
                     except ValueError:
                         upvotes = 0
 
+                # board_date 가 3칸([날짜, 추천-비추천, 조회수])일 때만 첫 칸을 날짜로 본다
+                posted_at = first_posted_at([el_text(board_dates[0])], now) if len(board_dates) >= 3 else None
+
                 posts.append(Post(
                     title=title,
                     source_url=url,
@@ -58,6 +63,7 @@ class PpomppuScraper(BaseScraper):
                     comments=comments,
                     views=views,
                     created_at=datetime.now(),
+                    posted_at=posted_at,
                 ))
 
         except Exception as e:

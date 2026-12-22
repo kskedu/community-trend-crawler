@@ -312,6 +312,43 @@ def _log_shadow(rows: List[dict], existing: Dict[str, dict], now: datetime) -> N
     logger.info("게시글 저장 정책 비교(그림자): " + " ".join(f"{k}={s['policy_' + k]}" for k in ("A", "B", "C", "E", "F")))
 
 
+# ── 시간 감쇠 그림자 비교(2026-12-22 · 관찰 전용) ─────────────────────────────────────────
+# 지금 scorer 는 created_at=수집 시각(now) 이라 감쇠가 항상 1.0 이다. 목록에서 읽은 원본 게시 시각(posted_at)으로
+#   감쇠를 적용했다면 상위 순위가 얼마나 바뀌는지·다음 1시간에 감쇠 구간이 바뀌어 점수가 달라질 글이 몇 개인지만 로그로 남긴다.
+#   저장·점수·노출은 바꾸지 않는다(서비스 노출 정책은 Owner 결정 뒤).
+_DECAY_STEPS = ((1, 1.0), (6, 0.7), (12, 0.4), (24, 0.2), (72, 0.08), (168, 0.03))
+
+
+def _decay_at(hours: float) -> float:
+    for lim, d in _DECAY_STEPS:
+        if hours <= lim:
+            return d
+    return 0.02
+
+
+def shadow_decay_stats(posts: List[Post], now: datetime, top_n: int = 20) -> Dict[str, int]:
+    have = [p for p in posts if getattr(p, "posted_at", None) is not None]
+    def age(p):
+        return max(0.0, (now - p.posted_at).total_seconds() / 3600)
+    base = sorted(posts, key=lambda p: float(p.score or 0), reverse=True)[:top_n]
+    dec = sorted(posts, key=lambda p: float(p.score or 0) * (_decay_at(age(p)) if getattr(p, "posted_at", None) else 1.0),
+                 reverse=True)[:top_n]
+    overlap = len({p.source_url for p in base} & {p.source_url for p in dec})
+    cross = sum(1 for p in have if _decay_at(age(p)) != _decay_at(age(p) + 1))
+    old7d = sum(1 for p in have if age(p) > 168)
+    return {"total": len(posts), "posted_at": len(have), "top_overlap": overlap, "top_n": min(top_n, len(posts)),
+            "cross_next_hour": cross, "older_7d": old7d}
+
+
+def _log_decay_shadow(posts: List[Post], now: datetime) -> None:
+    try:
+        s = shadow_decay_stats(posts, now)
+    except Exception as e:  # 관찰 실패는 저장에 영향 없음
+        logger.warning("시간 감쇠 비교 생략: %s", type(e).__name__)
+        return
+    logger.info("시간 감쇠 비교(그림자): " + " ".join(f"{k}={v}" for k, v in s.items()))
+
+
 def _select_rows_to_write(client, rows: List[dict], now: datetime) -> List[dict]:
     """신규·내용 변경·갱신 주기 도달 행만 남긴다. 조회 실패면 전부(기존 동작 — 저장 누락보다 재기록이 안전).
 
@@ -371,6 +408,7 @@ def upsert_posts(posts: List[Post]) -> Optional[int]:
             "collected_at": now_iso,
         })
 
+    _log_decay_shadow(posts, now)
     total = len(rows)
     rows = _select_rows_to_write(client, rows, now)
     logger.info(f"게시글 저장 대상: {len(rows)}/{total}건 (변경·신규·갱신 주기 도달분)")

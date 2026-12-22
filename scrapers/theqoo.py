@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import List
 from bs4 import BeautifulSoup
 from scrapers.base import BaseScraper
+from scrapers.posted_at import first_posted_at, el_text, KST
 from models import Post
 from config import MAX_POSTS_PER_SITE
 
@@ -20,6 +21,7 @@ class TheqooScraper(BaseScraper):
         try:
             html = self.fetch(f"{BASE_URL}/hot")
             soup = BeautifulSoup(html, "html.parser")
+            now = self._posted_now()
 
             seen_urls = set()
             og_count = 0
@@ -57,6 +59,8 @@ class TheqooScraper(BaseScraper):
                     image_url = self.fetch_og_image(url)
                     og_count += 1
 
+                posted_at = self._row_posted_at(tr, now)
+
                 posts.append(Post(
                     title=title,
                     source_url=url,
@@ -66,6 +70,7 @@ class TheqooScraper(BaseScraper):
                     comments=comments,
                     views=views,
                     created_at=datetime.now(),
+                    posted_at=posted_at,
                 ))
                 if len(posts) >= MAX_POSTS_PER_SITE:
                     break
@@ -74,6 +79,17 @@ class TheqooScraper(BaseScraper):
             logger.error(f"[theqoo] 스크래핑 실패: {e}")
 
         return posts
+
+    @staticmethod
+    def _row_posted_at(tr, now):
+        # 공지 행은 data-regdate(YYYYMMDDHHMMSS)가 있다. 일반 행은 td.time(HH:MM)
+        reg = tr.get("data-regdate", "")
+        if re.fullmatch(r"\d{14}", reg):
+            try:
+                return datetime.strptime(reg, "%Y%m%d%H%M%S").replace(tzinfo=KST)
+            except ValueError:
+                pass
+        return first_posted_at([el_text(tr.select_one("td.time"))], now)
 
     def _int(self, el) -> int:
         if not el:

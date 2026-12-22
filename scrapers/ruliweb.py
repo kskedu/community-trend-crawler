@@ -3,6 +3,7 @@ from datetime import datetime
 from typing import List
 from bs4 import BeautifulSoup
 from scrapers.base import BaseScraper
+from scrapers.posted_at import first_posted_at, el_text
 from models import Post
 from config import MAX_POSTS_PER_SITE
 
@@ -18,6 +19,7 @@ class RuliwebScraper(BaseScraper):
         try:
             html = self.fetch(f"{BASE_URL}/best/board/300143")
             soup = BeautifulSoup(html, "html.parser")
+            now = self._posted_now()
 
             for item in soup.select("tr.table_body.best")[:MAX_POSTS_PER_SITE]:
                 title_el = item.select_one("a.deco")
@@ -35,6 +37,8 @@ class RuliwebScraper(BaseScraper):
                 comments = self._int(item.select_one(".num_reply .num"))
                 views = self._int(item.select_one(".hit"))
 
+                posted_at = first_posted_at([el_text(item.select_one("td.time"))], now)
+
                 posts.append(Post(
                     title=title,
                     source_url=url,
@@ -44,6 +48,7 @@ class RuliwebScraper(BaseScraper):
                     comments=comments,
                     views=views,
                     created_at=datetime.now(),
+                    posted_at=posted_at,
                 ))
 
         except Exception as e:

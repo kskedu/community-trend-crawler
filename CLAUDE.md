@@ -161,6 +161,8 @@ community-trend-crawler/
   `created_at`(스크래퍼 now())·`content` 는 비교하지 않는다 — 본문만 바뀐 글은 갱신 주기에 반영된다.
 - **저장 사유 그림자 집계(2026-12-22, 관찰 전용)**: 기존 행 조회가 성공한 실행마다 로그 두 줄 — `게시글 저장 사유:`(신규·meta·수치별·score_only·refresh·skip, 행마다 하나의 분류) ·
   `게시글 저장 정책 비교(그림자):`(A 현재 · B/C 조회수·수치 최소 변화 기준 · E 상위 60 차등 · F refresh 제외 참고치). 저장 동작·DB 호출은 바뀌지 않는다. 정책 변경은 이 실측으로 따로 결정한다.
+- **원본 게시 시각·시간 감쇠 그림자 비교(2026-12-22, 관찰 전용)**: 스크래퍼가 목록 행의 게시 시각을 `Post.posted_at`(KST)로 읽는다(`scrapers/posted_at.py` · 82cook·instiz·natepann 은 목록에 시각 없음 → None). **DB 로 보내지 않고 점수에도 쓰지 않는다** — 지금 점수는 `created_at=now()` 라 감쇠가 항상 1.0 이다.
+  실행마다 로그 `시간 감쇠 비교(그림자):`(posted_at 채움 수 · 감쇠 적용 시 상위 20 겹침 · 다음 1시간 감쇠 구간 전환 수 · 7일 초과 수). 감쇠 정상화(노출 정책 변경)는 Owner 결정 뒤 별도 PR.
 - **프론트 조회**: [StartHub/js/community.js](../StartHub/js/community.js)에서 `source_site` 필터 + `score/comments/views` 정렬
 
 ### keyword_cache
