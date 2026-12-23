@@ -9,7 +9,7 @@ import sys
 from datetime import datetime, timezone
 from urllib.parse import quote_plus
 from processor.dedup import dedup
-from processor.filter import filter_notices, is_noise
+from processor.filter import filter_notices, is_noise, rules_rev
 from processor.scorer import score_all
 import json
 
@@ -196,7 +196,7 @@ def run(source_status=None):
 
     # 공개 결과 캐시(S3 1단계 · 기본 꺼짐 PUBLIC_CACHE_ENABLED=1) — 저장이 성공한 실행만. 실패해도 실행 결과 불변(내부 격리).
     if not post_save_failed:
-        public_cache.run_publish(get_client, is_noise)
+        public_cache.run_publish(get_client, is_noise, rules_rev=rules_rev)
 
     # 검색엔진 키워드 수집(포털·서비스별 keyword_cache 갱신)
     _collect_keyword_caches(source_status)

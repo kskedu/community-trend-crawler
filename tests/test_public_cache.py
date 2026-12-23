@@ -1,9 +1,12 @@
 """커뮤니티 공개 결과 캐시(S3 1단계 · 기본 꺼짐) 계약 시험.
 
-- 생성: 창(3h·12h·24h·7d)·사이트·정렬 3종 순서가 웹 DB 조회(`community.js` `_sortOrder`)와 같다. 공개 필드만. 차단 글 제외 + deny_ids.
+- 생성: 창(3h·12h·24h·7d)·사이트·정렬 3종 순서가 웹 DB 조회(`community.js` `_sortOrder`)와 같다. 공개 필드만. 차단 글 제외
+  (차단 글 id 목록·키워드는 어디에도 공개하지 않는다).
 - 게시: 버전 파일 → 재확인 → prev 보관 → latest 마지막. 업로드·확인 실패면 latest 불변.
-- 클라이언트 계약(참조 구현 `reference_read`): latest 파일이 깨지면 prev 를 쓰되 **latest 의 deny_ids 로 거른다** ·
-  latest 포인터가 깨지면 prev 로 가지 않고 DB 로 간다(기기에 저장한 마지막 deny_ids 로 거른다) → 차단 글 재노출 없음.
+- DB 읽기(r2): 평소 변경분만(직전 읽기 - 10분 이후) · 하루 1회·상태 없음·깨짐·6시간 공백이면 7일 전체 · 키셋 페이지로 잘림 없이.
+  변경분으로 이어 만든 결과 = 같은 시점 전체 읽기 결과(새 글·수치 갱신·7일 경과·새 차단).
+- 클라이언트 계약(참조 구현 `reference_read`): 2시간 넘은 결과·깨진 포인터는 DB 경로 · latest 파일이 깨지면
+  **규칙 지문(rules_rev)이 같은** prev 만 쓴다 → 차단 직후 이전 결과로 재노출 없음.
 - SigV4: AWS 공식 예제(S3 GET·PUT) 서명값과 일치.
 - 실행 연결: 꺼져 있으면 DB 를 읽지 않는다 · 저장 실패 실행은 게시하지 않는다 · 실패가 밖으로 새지 않고 키를 로그에 남기지 않는다.
 실제 Supabase·R2 는 호출하지 않는다.
@@ -15,6 +18,7 @@ import json
 import os
 import sys
 import tempfile
+import types
 import unittest
 import unittest.mock
 import uuid
@@ -89,7 +93,7 @@ class Build(unittest.TestCase):
         rows.append({**_row(903, 1, "clien"), "id": 903})                  # uuid 아님
         rows.append(_row(904, 1, "Bad Site!"))                             # 사이트 형식 오류
         self.rows = rows
-        self.files, self.deny = pc.build(rows, _blocked, NOW, top_n=12)
+        self.files = pc.build(rows, _blocked, NOW, top_n=12)
 
     def test_windows_sites_and_orders_match_sql(self):
         hours = dict(pc.WINDOWS)
@@ -116,11 +120,14 @@ class Build(unittest.TestCase):
                 self.assertNotIn("fav_count", p)
                 self.assertNotIn("content", p)
 
-    def test_blocked_excluded_everywhere_and_listed(self):
-        self.assertEqual(self.deny, sorted([_id(900), _id(901)]))
+    def test_blocked_excluded_everywhere_and_not_listed(self):
+        blocked = {_id(900), _id(901)}
+        blob = json.dumps(self.files, ensure_ascii=False)
         for f in self.files.values():
-            ids = {p["id"] for p in f["posts"]}
-            self.assertFalse(ids & set(self.deny))
+            self.assertFalse({p["id"] for p in f["posts"]} & blocked)
+        for b in blocked:
+            self.assertNotIn(b, blob)                                   # id 목록으로도 공개하지 않는다
+        self.assertNotIn("차단어", blob)
 
     def test_invalid_rows_and_old_rows_skipped(self):
         all_ids = {p["id"] for f in self.files.values() for p in f["posts"]}
@@ -156,17 +163,20 @@ class MemStore(pc.LocalStore):
         return data
 
 
-def reference_read(store, prefix, db_fallback, saved_deny, now, max_age=3 * 3600):
+def reference_read(store, prefix, db_fallback, now):
     """클라이언트 계약(참조 구현) — StartHub 쪽 읽기 코드는 이 규칙을 그대로 따른다.
-    1) latest 포인터를 읽는다. 깨졌으면(없음·JSON 오류·형식) prev 로 가지 않고 DB 경로(기기 저장 deny 로 거름).
-    2) 포인터가 정상이면 그 deny_ids 를 기기에 저장(saved_deny 갱신)하고, 파일을 해시 확인해 쓴다.
-    3) 파일이 깨졌으면 prev 포인터의 파일을 쓰되 **latest 의 deny_ids** 로 거른다. 그것도 깨지면 DB(같은 deny).
+    1) latest 포인터를 읽는다. 깨졌거나(없음·JSON 오류·형식) `max_age_s` 보다 오래됐으면 DB 경로(지금 동작).
+    2) 파일을 해시 확인해 쓴다. 깨졌으면 prev 포인터가 정상이고 **rules_rev 가 latest 와 같고** 오래되지 않았을 때만 prev.
+    3) 그 밖에는 DB 경로. (prev 는 차단 규칙이 바뀐 뒤에는 쓰지 않는다 → 새로 차단된 글이 prev 로 다시 보이지 않는다.)
     """
     def load(ptr_name):
         raw = store.get(f"{prefix}/{ptr_name}")
         p = json.loads(raw)
-        if p.get("v") != 1 or not isinstance(p.get("files"), dict) or not isinstance(p.get("deny_ids"), list):
+        if (p.get("v") != 1 or not isinstance(p.get("files"), dict) or not isinstance(p.get("rules_rev"), str)
+                or not isinstance(p.get("max_age_s"), int) or pc._ts(p.get("generated_at")) is None):
             raise ValueError("pointer")
+        if (now - pc._ts(p["generated_at"])).total_seconds() > p["max_age_s"]:
+            raise ValueError("too old")
         return p
 
     def files_of(p):
@@ -178,25 +188,27 @@ def reference_read(store, prefix, db_fallback, saved_deny, now, max_age=3 * 3600
             out[name] = json.loads(data)
         return out
 
-    def strip(feeds, deny):
-        d = set(deny)
-        return {k: [p for p in f["posts"] if p["id"] not in d] for k, f in feeds.items()}
+    def posts(feeds):
+        return {k: list(f["posts"]) for k, f in feeds.items()}
 
     try:
         latest = load("latest.json")
     except (TypeError, ValueError, KeyError):
-        return {"source": "db", "feeds": strip(db_fallback(), saved_deny)}
-    saved_deny[:] = latest["deny_ids"]
-    stale = (now - pc._ts(latest["generated_at"])).total_seconds() > max_age
-    for p in (latest,):
-        try:
-            return {"source": "latest", "stale": stale, "feeds": strip(files_of(p), latest["deny_ids"])}
-        except (ValueError, KeyError):
-            pass
+        return {"source": "db", "feeds": posts(db_fallback())}
     try:
-        return {"source": "prev", "stale": True, "feeds": strip(files_of(load("prev.json")), latest["deny_ids"])}
+        return {"source": "latest", "feeds": posts(files_of(latest))}
+    except (ValueError, KeyError):
+        pass
+    try:
+        prev = load("prev.json")
+        if prev["rules_rev"] == latest["rules_rev"]:
+            return {"source": "prev", "feeds": posts(files_of(prev))}
     except (TypeError, ValueError, KeyError):
-        return {"source": "db", "feeds": strip(db_fallback(), latest["deny_ids"])}
+        pass
+    return {"source": "db", "feeds": posts(db_fallback())}
+
+
+REV1, REV2 = "1" * 16, "2" * 16
 
 
 class Publish(unittest.TestCase):
@@ -213,8 +225,8 @@ class Publish(unittest.TestCase):
 
     def test_normal_publish_pointer_last_and_cache_headers(self):
         st = MemStore(self.root)
-        files, deny = self._files([_row(1, 1), _row(2, 2, "ruliweb")])
-        ptr = pc.publish(st, "20261223051700", files, deny, NOW, self.P)
+        files = self._files([_row(1, 1), _row(2, 2, "ruliweb")])
+        ptr = pc.publish(st, "20261223051700", files, NOW, REV1, self.P)
         self.assertEqual(st.puts[-1][0], f"{self.P}/latest.json")
         for key, cc in st.puts[:-1]:
             self.assertIn("/v/20261223051700/", key)
@@ -223,88 +235,258 @@ class Publish(unittest.TestCase):
         self.assertEqual(set(ptr["files"]), set(files))
         got = json.loads(st.get(f"{self.P}/latest.json"))
         self.assertEqual(got["run_id"], "20261223051700")
+        self.assertEqual((got["rules_rev"], got["max_age_s"]), (REV1, 2 * 3600))
+        self.assertNotIn("deny_ids", got)
 
     def test_second_publish_keeps_prev(self):
         st = MemStore(self.root)
-        f1, d1 = self._files([_row(1, 1)])
-        pc.publish(st, "1", f1, d1, NOW, self.P)
-        f2, d2 = self._files([_row(1, 1), _row(2, 1)])
-        pc.publish(st, "2", f2, d2, NOW, self.P)
+        pc.publish(st, "1", self._files([_row(1, 1)]), NOW, REV1, self.P)
+        pc.publish(st, "2", self._files([_row(1, 1), _row(2, 1)]), NOW, REV1, self.P)
         self.assertEqual(json.loads(st.get(f"{self.P}/prev.json"))["run_id"], "1")
         self.assertEqual(json.loads(st.get(f"{self.P}/latest.json"))["run_id"], "2")
 
     def test_upload_interrupted_keeps_latest(self):
         st = MemStore(self.root)
-        f1, d1 = self._files([_row(1, 1)])
-        pc.publish(st, "1", f1, d1, NOW, self.P)
+        pc.publish(st, "1", self._files([_row(1, 1)]), NOW, REV1, self.P)
         bad = MemStore(self.root, fail_put_after=2)
-        f2, d2 = self._files([_row(1, 1), _row(2, 1, "ruliweb"), _row(3, 1, "theqoo")])
+        f2 = self._files([_row(1, 1), _row(2, 1, "ruliweb"), _row(3, 1, "theqoo")])
         with self.assertRaises(IOError):
-            pc.publish(bad, "2", f2, d2, NOW, self.P)
+            pc.publish(bad, "2", f2, NOW, REV1, self.P)
         self.assertEqual(json.loads(st.get(f"{self.P}/latest.json"))["run_id"], "1")
 
     def test_verify_failure_keeps_latest(self):
         st = MemStore(self.root)
-        f1, d1 = self._files([_row(1, 1)])
-        pc.publish(st, "1", f1, d1, NOW, self.P)
+        f1 = self._files([_row(1, 1)])
+        pc.publish(st, "1", f1, NOW, REV1, self.P)
         bad = MemStore(self.root, corrupt_get="/v/2/")
         with self.assertRaises(IOError):
-            pc.publish(bad, "2", f1, d1, NOW, self.P)
+            pc.publish(bad, "2", f1, NOW, REV1, self.P)
         self.assertEqual(json.loads(st.get(f"{self.P}/latest.json"))["run_id"], "1")
 
     def test_bad_run_id_rejected(self):
         with self.assertRaises(ValueError):
-            pc.publish(MemStore(self.root), "../x", {}, [], NOW, self.P)
+            pc.publish(MemStore(self.root), "../x", {}, NOW, REV1, self.P)
+        with self.assertRaises(ValueError):
+            pc.publish(MemStore(self.root), "1", {}, NOW, "", self.P)          # 규칙 지문 없으면 게시하지 않는다
 
 
 class ClientContract(unittest.TestCase):
-    """차단 글이 prev·DB 대체 경로로 다시 보이지 않는다."""
+    """차단 직후 prev·브라우저 캐시·DB 대체 경로로 차단 글이 다시 보이는가."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.st = pc.LocalStore(self.tmp.name)
         self.P = "community/v1"
         self.target = _row(50, 1, title="나중에 차단될 글 제목")
-        rows = [self.target, _row(51, 1)]
-        f1, d1 = pc.build(rows, _blocked, NOW)                       # 실행 1: 아직 차단 전 → prev 에 들어간다
-        pc.publish(self.st, "1", f1, d1, NOW, self.P)
-        later = lambda t: _blocked(t) or "나중에 차단될" in t        # 관리자가 차단 추가
-        f2, d2 = pc.build(rows, later, NOW)                          # 실행 2: latest 에서는 빠지고 deny_ids 에 들어간다
-        pc.publish(self.st, "2", f2, d2, NOW, self.P)
-        self.db_rows = {"w3h/all": {"posts": [{k: r[k] for k in pc.FIELDS} for r in rows]}}   # DB 는 아직 글을 갖고 있다
+        self.rows = [self.target, _row(51, 1)]
+        self.later = lambda t: _blocked(t) or "나중에 차단될" in t     # 관리자가 차단 추가
+        pc.publish(self.st, "1", pc.build(self.rows, _blocked, NOW), NOW, REV1, self.P)   # 실행 1: 차단 전 → prev 가 된다
+        self.db_rows = {"w3h/all": {"posts": [{k: r[k] for k in pc.FIELDS} for r in self.rows]}}   # DB 는 글을 계속 갖고 있다
 
     def tearDown(self):
         self.tmp.cleanup()
 
+    def _publish2(self, rev):
+        pc.publish(self.st, "2", pc.build(self.rows, self.later, NOW), NOW, rev, self.P)   # 실행 2: 차단 반영
+
     def _ids(self, res):
         return {p["id"] for posts in res["feeds"].values() for p in posts}
 
-    def test_latest_ok(self):
-        saved = []
-        res = reference_read(self.st, self.P, lambda: self.db_rows, saved, NOW)
+    def _break_latest_file(self):
+        p = json.loads(self.st.get(f"{self.P}/latest.json"))
+        self.st.put(p["files"]["w3h/all"]["key"], b"{}", "x")               # 변조(해시 불일치)
+
+    def test_latest_ok_blocked_gone(self):
+        self._publish2(REV2)
+        res = reference_read(self.st, self.P, lambda: self.db_rows, NOW)
         self.assertEqual(res["source"], "latest")
         self.assertNotIn(self.target["id"], self._ids(res))
-        self.assertEqual(saved, [self.target["id"]])
 
-    def test_latest_file_broken_prev_filtered_by_latest_deny(self):
-        p = json.loads(self.st.get(f"{self.P}/latest.json"))
-        key = p["files"]["w3h/all"]["key"]
-        self.st.put(key, b"{}", "x")                                # 변조(해시 불일치)
-        res = reference_read(self.st, self.P, lambda: self.db_rows, [], NOW)
+    def test_latest_file_broken_rules_changed_skips_prev(self):
+        self._publish2(REV2)                                                  # 규칙이 바뀐 게시
+        self._break_latest_file()
+        res = reference_read(self.st, self.P, lambda: self.db_rows, NOW)
+        self.assertEqual(res["source"], "db")                                 # 차단 전 결과(prev)로 가지 않는다
+
+    def test_latest_file_broken_same_rules_uses_prev(self):
+        pc.publish(self.st, "2", pc.build(self.rows, _blocked, NOW), NOW, REV1, self.P)   # 규칙 그대로(글만 갱신)
+        self._break_latest_file()
+        res = reference_read(self.st, self.P, lambda: self.db_rows, NOW)
         self.assertEqual(res["source"], "prev")
-        self.assertNotIn(self.target["id"], self._ids(res))       # prev 에는 있었지만 latest deny 로 걸러짐
 
-    def test_latest_pointer_broken_goes_db_with_saved_deny(self):
-        saved = []
-        reference_read(self.st, self.P, lambda: self.db_rows, saved, NOW)   # 정상 때 deny 저장
+    def test_latest_pointer_broken_goes_db(self):
+        self._publish2(REV2)
         self.st.put(f"{self.P}/latest.json", b"not json", "x")
-        res = reference_read(self.st, self.P, lambda: self.db_rows, saved, NOW)
-        self.assertEqual(res["source"], "db")                      # prev(차단 전 결과)로 가지 않는다
-        self.assertNotIn(self.target["id"], self._ids(res))
+        self.assertEqual(reference_read(self.st, self.P, lambda: self.db_rows, NOW)["source"], "db")
 
-    def test_stale_flag(self):
-        res = reference_read(self.st, self.P, lambda: self.db_rows, [], NOW + dt.timedelta(hours=4))
-        self.assertTrue(res["stale"])
+    def test_too_old_goes_db(self):
+        self._publish2(REV2)
+        res = reference_read(self.st, self.P, lambda: self.db_rows, NOW + dt.timedelta(hours=2, minutes=1))
+        self.assertEqual(res["source"], "db")                                 # 크롤러가 멈추면 지난 결과를 최신처럼 쓰지 않는다
+        self.assertEqual(reference_read(self.st, self.P, lambda: self.db_rows, NOW + dt.timedelta(hours=1, minutes=59))["source"], "latest")
+
+    def test_old_prev_not_used(self):
+        pc.publish(self.st, "2", pc.build(self.rows, _blocked, NOW + dt.timedelta(hours=3)), NOW + dt.timedelta(hours=3), REV1, self.P)
+        self._break_latest_file()
+        res = reference_read(self.st, self.P, lambda: self.db_rows, NOW + dt.timedelta(hours=3))
+        self.assertEqual(res["source"], "db")                                 # prev(3시간 전)는 오래돼 쓰지 않는다
+
+    def test_cache_headers_bound_browser_reuse(self):
+        st = MemStore(self.tmp.name)
+        pc.publish(st, "3", pc.build(self.rows, self.later, NOW), NOW, REV2, self.P)
+        cc = dict(st.puts)
+        self.assertEqual(cc[f"{self.P}/latest.json"], "public, max-age=60")    # 포인터는 브라우저·CDN 에 최대 60초
+        self.assertTrue(all("immutable" in v for k, v in cc.items() if "/v/3/" in k))   # 버전 파일은 주소가 실행마다 새로 생긴다
+
+
+class FakeClient:
+    """PostgREST 대역 — select·gte·or_(키셋 경계)·order(collected_at,id desc)·limit 만. 읽은 행 수를 센다."""
+    OR_RE = __import__("re").compile(r'^collected_at\.lt\."(?P<ts>[^"]+)",and\(collected_at\.eq\."(?P=ts)",id\.(?P<op>lt|gt)\.(?P<id>[0-9a-f-]+)\)$')
+
+    def __init__(self, rows, max_rows=1000):
+        self.rows, self.max_rows, self.requests, self.rows_read = rows, max_rows, 0, 0
+
+    def table(self, name):
+        assert name == "community_posts"
+        return _FakeQuery(self)
+
+
+class _FakeQuery:
+    def __init__(self, c):
+        self.c, self.cols, self.flt, self.lim, self.orders = c, None, [], None, []
+
+    def select(self, cols):
+        self.cols = cols.split(","); return self
+
+    def gte(self, col, v):
+        assert col == "collected_at"
+        self.flt.append(lambda r, v=pc._ts(v): pc._ts(r["collected_at"]) >= v); return self
+
+    def or_(self, expr):
+        m = FakeClient.OR_RE.match(expr)
+        assert m, expr
+        ts, pid, lt = pc._ts(m["ts"]), m["id"], m["op"] == "lt"
+        self.flt.append(lambda r: pc._ts(r["collected_at"]) < ts or (pc._ts(r["collected_at"]) == ts and ((r["id"] < pid) if lt else (r["id"] > pid)))); return self
+
+    def order(self, col, desc=False):
+        self.orders.append((col, desc)); return self
+
+    def limit(self, n):
+        self.lim = n; return self
+
+    def execute(self):
+        assert self.orders == [("collected_at", True), ("id", True)]
+        rows = [r for r in self.c.rows if all(f(r) for f in self.flt)]
+        rows.sort(key=lambda r: (pc._ts(r["collected_at"]), r["id"]), reverse=True)
+        rows = rows[:min(self.lim, self.c.max_rows)]
+        self.c.requests += 1
+        self.c.rows_read += len(rows)
+        return types.SimpleNamespace(data=[{k: r.get(k) for k in self.cols} for r in rows])
+
+
+class FetchSince(unittest.TestCase):
+    def test_keyset_reads_each_row_once_with_ties_and_server_cap(self):
+        rows = [_row(i, 1 + (i // 4) * 0.5) for i in range(1, 23)]            # 같은 collected_at 4개씩
+        c = FakeClient(rows, max_rows=3)                                      # 서버 최대 행 수가 페이지보다 작아도
+        got = pc.fetch_since(c, NOW - dt.timedelta(days=7), page=5)
+        self.assertEqual(sorted(r["id"] for r in got), sorted(r["id"] for r in rows))
+        self.assertEqual(len(got), len(rows))
+
+    def test_only_public_fields_requested(self):
+        c = FakeClient([_row(1, 1)])
+        got = pc.fetch_since(c, NOW - dt.timedelta(days=7))
+        self.assertEqual(set(got[0]), set(pc.FIELDS))
+
+    def test_page_cap_raises(self):
+        c = FakeClient([_row(i, 1) for i in range(1, 30)])
+        with self.assertRaises(RuntimeError):
+            pc.fetch_since(c, NOW - dt.timedelta(days=7), page=2, max_pages=3)
+
+    def test_bad_cursor_value_rejected(self):
+        c = FakeClient([{**_row(1, 1), "id": 'x),id.gt.0'}])                 # 다음 페이지 필터에 들어갈 값이 형식 밖
+        with self.assertRaises(ValueError):
+            pc.fetch_since(c, NOW - dt.timedelta(days=7))
+        self.assertEqual(c.requests, 1)
+
+
+class DeltaState(unittest.TestCase):
+    """변경분 읽기로 이어 만든 결과 = 같은 시점 7일 전체 읽기 결과 · 평소 읽는 행 수가 작다."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.env = {"PUBLIC_CACHE_ENABLED": "1", "PUBLIC_CACHE_STORE": f"local:{self.tmp.name}"}
+        self.db = [_row(i, (i % 160) + 0.2, SITES[i % 3], score=float(i % 37), comments=i % 7, views=i % 50) for i in range(1, 2001)]
+        self.edge = _row(5000, 24 * 7 - 0.5, "clien", score=36.0)            # 다음 실행 때 7일을 넘는다
+        self.db.append(self.edge)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _run(self, now, blocked=_blocked):
+        c = FakeClient(self.db)
+        r = pc.run_publish(lambda: c, blocked, now, env=self.env, rules_rev=lambda: REV1)
+        self.assertEqual(r, "published")
+        return c
+
+    def _latest_files(self):
+        st = pc.LocalStore(self.tmp.name)
+        p = json.loads(st.get("community/v1/latest.json"))
+        return {n: json.loads(st.get(m["key"])) for n, m in p["files"].items()}
+
+    def test_delta_equals_full_and_reads_little(self):
+        c1 = self._run(NOW)
+        self.assertEqual(c1.rows_read, len(self.db))                          # 첫 실행 = 7일 전체(상태 없음)
+        self.db.append(_row(4000, 0, "theqoo", score=36.5,                     # 동시 실행이 직전 읽기 뒤에 늦게 커밋한 행
+                            collected_at=(NOW - dt.timedelta(minutes=3)).isoformat()))
+        t2 = NOW + dt.timedelta(hours=1)
+        # 1시간 사이: 새 글 30 · 기존 글 20 수치·수집 시각 갱신 · 기존 글 1개가 새 차단 규칙에 걸림
+        for i in range(3001, 3031):
+            self.db.append(_row(i, 0.1, SITES[i % 3], score=50.0 + i % 5, collected_at=(t2 - dt.timedelta(minutes=5)).isoformat()))
+        for r in self.db[:20]:
+            r.update(score=r["score"] + 40, comments=r["comments"] + 9, collected_at=(t2 - dt.timedelta(minutes=4)).isoformat())
+        newly = self.db[100]["title"]                                         # 관리자가 이 제목에 걸리는 키워드를 새로 차단
+        later = lambda t: _blocked(t) or t == newly                           # (글은 다시 수집되지 않아 변경분에 안 들어온다)
+        c2 = self._run(t2, later)
+        self.assertLess(c2.rows_read, 120)                                    # 변경분(50) + 여유 10분 안 행만
+        delta_files = self._latest_files()
+        full_files = pc.build(self.db, later, t2)
+        self.assertEqual(delta_files, full_files)                             # 새 글·갱신·7일 경과·새 차단 모두 같다
+        blob = json.dumps(delta_files, ensure_ascii=False)
+        self.assertNotIn(self.edge["id"], blob)
+        st = pc.LocalStore(self.tmp.name).get("community/v1/state/state.json").decode()
+        gone = self.db[100]["id"]
+        self.assertNotIn(gone, st)                                            # 상태 파일에도 새로 차단된 글이 없다
+        self.assertNotIn(gone, blob)
+        self.assertNotIn(self.edge["id"], st)                                 # 7일 지난 행은 상태에서도 정리된다
+        self.assertIn(_id(4000), blob)
+        self.assertNotIn("click_count", st)
+
+    def test_full_triggers(self):
+        self._run(NOW)
+        st = pc.LocalStore(self.tmp.name)
+        key = "community/v1/state/state.json"
+        s = json.loads(st.get(key))
+        cases = {
+            "깨진 상태": b"{not json",
+            "24시간 지난 전체 읽기": json.dumps({**s, "full_at": (NOW - dt.timedelta(hours=23, minutes=30)).isoformat()}).encode(),
+            "6시간 공백": json.dumps({**s, "as_of": (NOW - dt.timedelta(hours=5, minutes=30)).isoformat()}).encode(),
+            "다른 버전": json.dumps({**s, "v": 99}).encode(),
+        }
+        for name, raw in cases.items():
+            with self.subTest(name):
+                st.put(key, raw, "x")
+                c = self._run(NOW + dt.timedelta(minutes=31))
+                self.assertGreaterEqual(c.rows_read, len(self.db) - 1, name)    # 7일 전체 다시 읽기
+
+    def test_unblocked_returns_at_next_full_read(self):
+        self.db[200]["title"] = "차단어 있는 글 제목"
+        self._run(NOW)
+        self.db[200]["title"] = "이제 차단 풀린 글 제목"                       # 규칙이 풀림(키워드 삭제와 같은 효과)
+        t2 = NOW + dt.timedelta(hours=1)
+        self._run(t2)
+        self.assertNotIn(self.db[200]["id"], json.dumps(self._latest_files()))  # 변경분에 없어 아직 안 돌아옴(최대 24시간)
+        self._run(NOW + dt.timedelta(hours=24, minutes=1))
+        self.assertIn(self.db[200]["id"], json.dumps(self._latest_files()))     # 하루 1회 전체 읽기에서 돌아온다
 
 
 class SigV4(unittest.TestCase):
@@ -338,13 +520,17 @@ class RunPublish(unittest.TestCase):
 
     def test_enabled_local_store(self):
         with tempfile.TemporaryDirectory() as d:
-            client = unittest.mock.MagicMock()
-            client.table.return_value.select.return_value.gte.return_value.order.return_value.limit.return_value.execute.return_value.data = [_row(1, 1)]
+            client = FakeClient([_row(1, 1)])
             env = {"PUBLIC_CACHE_ENABLED": "1", "PUBLIC_CACHE_STORE": f"local:{d}"}
-            self.assertEqual(pc.run_publish(lambda: client, _blocked, NOW, env=env), "published")
-            sel = client.table.return_value.select.call_args[0][0]
-            self.assertEqual(sel, ",".join(pc.FIELDS))
+            self.assertEqual(pc.run_publish(lambda: client, _blocked, NOW, env=env, rules_rev=lambda: REV1), "published")
             self.assertTrue(os.path.exists(os.path.join(d, "community/v1/latest.json")))
+            self.assertTrue(os.path.exists(os.path.join(d, "community/v1/state/state.json")))
+
+    def test_without_rules_rev_fails_closed(self):
+        with tempfile.TemporaryDirectory() as d:
+            env = {"PUBLIC_CACHE_ENABLED": "1", "PUBLIC_CACHE_STORE": f"local:{d}"}
+            self.assertEqual(pc.run_publish(lambda: FakeClient([_row(1, 1)]), _blocked, NOW, env=env), "failed")
+            self.assertFalse(os.path.exists(os.path.join(d, "community/v1/latest.json")))
 
     def test_failure_isolated_and_secret_not_logged(self):
         env = {"PUBLIC_CACHE_ENABLED": "1", "PUBLIC_CACHE_STORE": "r2", "R2_ACCOUNT_ID": "acct", "R2_BUCKET": "bkt",
@@ -353,12 +539,31 @@ class RunPublish(unittest.TestCase):
         def boom():
             raise RuntimeError("db down TOPSECRETVALUE")
         with self.assertLogs("publisher.public_cache", level="WARNING") as cm:
-            self.assertEqual(pc.run_publish(boom, _blocked, NOW, env=env), "failed")
+            self.assertEqual(pc.run_publish(boom, _blocked, NOW, env=env, rules_rev=lambda: REV1), "failed")
         self.assertNotIn("TOPSECRETVALUE", "\n".join(cm.output))
         self.assertNotIn("AKSECRETID", "\n".join(cm.output))
 
     def test_bad_store_spec_fails_closed(self):
         self.assertEqual(pc.run_publish(lambda: None, _blocked, NOW, env={"PUBLIC_CACHE_ENABLED": "1"}), "failed")
+
+
+class RulesRev(unittest.TestCase):
+    """규칙 지문: 규칙이 바뀌면 달라지고, 규칙 원문은 담지 않는다."""
+
+    def test_changes_with_rules_and_hides_values(self):
+        from processor import filter as flt
+        with unittest.mock.patch.object(flt, "_loaded", True), \
+             unittest.mock.patch.object(flt, "_block_keywords", ["비밀키워드"]), \
+             unittest.mock.patch.object(flt, "_compiled_patterns", []):
+            a = flt.rules_rev()
+            flt._block_keywords.append("추가차단")
+            b = flt.rules_rev()
+            flt._block_keywords.reverse()
+            c = flt.rules_rev()                                                # 순서만 다르면 같다
+        self.assertRegex(a, r"^[0-9a-f]{16}$")
+        self.assertNotEqual(a, b)
+        self.assertEqual(b, c)
+        self.assertNotIn("비밀", a + b)
 
 
 class MainHook(unittest.TestCase):
@@ -376,7 +581,10 @@ class MainHook(unittest.TestCase):
             return rp
 
     def test_called_when_saved(self):
-        self.assertEqual(self._run(0).call_count, 1)
+        rp = self._run(0)
+        self.assertEqual(rp.call_count, 1)
+        from processor import filter as flt
+        self.assertIs(rp.call_args.kwargs.get("rules_rev"), flt.rules_rev)      # 규칙 지문을 함께 넘긴다
 
     def test_not_called_when_save_failed(self):
         self.assertEqual(self._run(None).call_count, 0)

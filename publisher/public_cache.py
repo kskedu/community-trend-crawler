@@ -4,22 +4,28 @@
 정적 JSON 으로 대신 제공해 DB 읽기를 줄인다. DB 저장 정책은 바꾸지 않는다(예전 앱 호환 · 1단계).
 
 계약
-- 데이터 원천은 DB 한 번 읽기(최근 7일 · 웹과 같은 select 필드). 이번 실행 메모리 결과가 아니라 DB 를 읽어
-  DB 를 직접 조회하는 예전 앱과 같은 목록을 만든다(변경분만 저장 정책 때문에 메모리와 DB 가 다를 수 있다).
+- **DB 읽기 최소화(r2 · Owner 12-23)**: 웹 목록과 같은 11개 열만 읽는다. 평소에는 **변경분만** 읽는다
+  (`collected_at >= 직전 읽기 시각 - 10분` · 이번 실행이 저장한 행 정도). 최근 7일 전체는 하루 1회
+  (또는 상태가 없거나 깨졌거나 6시간 넘게 비었을 때)만 읽는다. 둘 다 (collected_at, id) 키셋 페이지 1000행씩
+  읽어 PostgREST 최대 행 수(기본 1000)에 잘리지 않는다. 직전 결과는 상태 파일(`<prefix>/state/state.json`)로 이어 간다.
 - 창(window) 4개 = 웹 `_fetchPage` 기간: w3h(realtime·short) · w12h(halfday) · w24h(daily) · w7d(weekly).
   정렬 3종 = 웹 `_sortOrder`: score(3시간 창만 null 은 뒤 · 그 밖은 null 이 앞 = PostgREST `desc` 기본) ·
   comments · views(동률은 score → collected_at → id 내림차순).
 - 파일 1개 = (창, 사이트). 사이트는 all + 그 창에 글이 있는 사이트. 정렬마다 상위 TOP_N 의 순서를 담는다.
-  TOP_N 을 넘는 페이지는 클라이언트가 DB 로 이어서 조회한다.
+  TOP_N 을 넘는 페이지는 클라이언트가 DB 로 이어서 조회한다(노출 범위 변경 없음).
 - **공개 필드만**: 웹 목록 select 와 같은 11개. click_count·fav_count·본문·회원·인증·관리자 정보는 넣지 않는다.
-- **차단 재노출 방지**: 차단 키워드는 관리자 정보라 공개하지 않는다. 대신 최근 7일 글 중 지금 차단 규칙에 걸리는 글의
-  id 를 포인터의 `deny_ids` 로 공개한다. 클라이언트는 latest·prev·DB 어느 경로로 읽든 가장 최근 포인터의 deny_ids 로
-  한 번 더 거른다. 게시 파일 자체에도 차단 글은 없다.
+- **차단 글**: 게시 파일과 상태 파일에 지금 차단 규칙(`is_noise`)에 걸리는 글을 넣지 않는다. 차단 글 id 목록과
+  차단 키워드는 공개하지 않는다(r1 의 deny_ids 철회 — 공개 id 로 어떤 글이 차단됐는지 드러나기 때문).
+  포인터에는 규칙 지문 `rules_rev`(sha256 앞 16자리)만 둔다. 클라이언트는 latest 파일이 깨졌을 때 **규칙 지문이 같은**
+  prev 만 쓰고, 다르면 DB 경로(지금 동작)로 간다 → 차단 직후 이전 결과로 다시 보이지 않는다.
+  차단이 풀린 글은 다음 전체 읽기(최대 24시간) 때 돌아온다.
+- **오래된 결과 금지**: 포인터 `max_age_s`(2시간)보다 오래된 결과는 클라이언트가 쓰지 않고 DB 경로로 간다.
+  크롤러가 길게 멈춰도 오래된 목록을 「최신」처럼 보이지 않는다(지금 DB 직접 조회와 같은 의미).
 - 게시: 버전 경로에 파일을 모두 올리고 다시 내려받아 해시를 확인한 뒤, 직전 포인터를 prev.json 으로 복사하고
   **마지막에** latest.json 을 바꾼다. 어느 단계든 실패하면 latest 를 바꾸지 않는다(마지막 정상 결과 유지).
 - 이 모듈의 어떤 실패도 크롤러 실행 결과(종료 코드·필수 저장)에 영향을 주지 않는다(`run_publish` 가 격리).
-- 지난 버전 파일 정리는 코드로 하지 않는다: 버킷 수명 규칙(`<prefix>/v/` 7일 뒤 삭제)으로 지운다. 크롤러가 7일 넘게 멈추면
-  latest 가 가리키는 파일도 지워질 수 있고, 그때 클라이언트는 DB 경로로 돌아간다(설계상 대체 경로).
+- 지난 버전 파일 정리는 코드로 하지 않는다: 버킷 수명 규칙(`<prefix>/v/` 7일 뒤 삭제). 결과는 2시간이 지나면 어차피
+  쓰지 않으므로, 크롤러가 7일 넘게 멈춰 파일이 지워져도 클라이언트 동작은 같다(DB 경로).
 """
 from __future__ import annotations
 
@@ -43,10 +49,18 @@ FIELDS = ("id", "title", "source_url", "source_site", "image_url", "upvotes", "c
 WINDOWS = (("w3h", 3), ("w12h", 12), ("w24h", 24), ("w7d", 24 * 7))
 SORTS = ("score", "comments", "views")
 TOP_N = 200
-FETCH_LIMIT = 5000
+PAGE_ROWS = 1000                # PostgREST 기본 최대 행 수 이하 · 빈 페이지가 나올 때까지 읽는다
+MAX_PAGES = 60                  # 6만 행 넘게 이어지면 이상으로 보고 중단(실패 = latest 불변)
+DELTA_MARGIN = _dt.timedelta(minutes=10)
+FULL_EVERY = _dt.timedelta(hours=24)
+STATE_GAP_MAX = _dt.timedelta(hours=6)
+READER_MAX_AGE_S = 2 * 3600
+STATE_VERSION = 1
 DEFAULT_PREFIX = "community/v1"
 SITE_ID_OK = frozenset("abcdefghijklmnopqrstuvwxyz0123456789_-")
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+TS_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9:.]+(Z|[+-][0-9]{2}:?[0-9]{2})?$")
+REV_RE = re.compile(r"^[0-9a-f]{16}$")
 
 
 # ---------------------------------------------------------------- 생성
@@ -90,20 +104,16 @@ def _ordered(items: List[dict], sort: str, window: str) -> List[dict]:
     return sorted(sorted(items, key=lambda r: r["id"], reverse=True), key=_sort_key(sort, window))
 
 
+def _valid(r) -> bool:
+    site = r.get("source_site")
+    return (isinstance(r.get("id"), str) and bool(UUID_RE.match(r["id"])) and _ts(r.get("collected_at")) is not None
+            and isinstance(site, str) and bool(site) and not (set(site) - SITE_ID_OK))
+
+
 def build(rows: Iterable[dict], is_blocked: Callable[[str], bool], now: _dt.datetime,
-          top_n: int = TOP_N) -> Tuple[Dict[str, dict], List[str]]:
-    """rows(DB 최근 7일) → ({"w7d/all": 파일 내용, ...}, deny_ids)."""
-    clean, deny = [], set()
-    for r in rows:
-        if not isinstance(r.get("id"), str) or not UUID_RE.match(r["id"]) or _ts(r.get("collected_at")) is None:
-            continue
-        if is_blocked(r.get("title") or ""):
-            deny.add(r["id"])
-            continue
-        site = r.get("source_site")
-        if not isinstance(site, str) or not site or set(site) - SITE_ID_OK:
-            continue
-        clean.append({k: r.get(k) for k in FIELDS})
+          top_n: int = TOP_N) -> Dict[str, dict]:
+    """rows(최근 7일) → {"w7d/all": 파일 내용, ...}. 형식이 이상한 행·차단 글은 넣지 않는다."""
+    clean = [{k: r.get(k) for k in FIELDS} for r in rows if _valid(r) and not is_blocked(r.get("title") or "")]
     files: Dict[str, dict] = {}
     for wname, hours in WINDOWS:
         since = now - _dt.timedelta(hours=hours)
@@ -125,7 +135,7 @@ def build(rows: Iterable[dict], is_blocked: Callable[[str], bool], now: _dt.date
                 "posts": [chosen[pid] for pid in ids],
                 "order": {s: [index[pid] for pid in orders[s]] for s in SORTS},
             }
-    return files, sorted(deny)
+    return files
 
 
 # ---------------------------------------------------------------- 저장소
@@ -231,11 +241,13 @@ def _dumps(obj) -> bytes:
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
 
 
-def publish(store, run_id: str, files: Dict[str, dict], deny_ids: List[str], now: _dt.datetime,
+def publish(store, run_id: str, files: Dict[str, dict], now: _dt.datetime, rules: str,
             prefix: str = DEFAULT_PREFIX) -> dict:
     """버전 파일 업로드 → 재확인 → prev 보관 → latest 교체(마지막). 실패하면 예외(포인터 불변)."""
     if not run_id or set(run_id) - SITE_ID_OK:
         raise ValueError("run_id 형식 오류")
+    if not isinstance(rules, str) or not REV_RE.match(rules):
+        raise ValueError("rules_rev 형식 오류")
     manifest = {}
     for name, body in sorted(files.items()):
         data = _dumps(body)
@@ -247,7 +259,7 @@ def publish(store, run_id: str, files: Dict[str, dict], deny_ids: List[str], now
         if got is None or hashlib.sha256(got).hexdigest() != m["sha256"]:
             raise IOError(f"게시 확인 실패: {name}")
     pointer = {"v": SCHEMA_VERSION, "run_id": run_id, "generated_at": now.isoformat(), "files": manifest,
-               "deny_ids": deny_ids, "deny_rev": hashlib.sha256(_dumps(deny_ids)).hexdigest()[:16]}
+               "rules_rev": rules, "max_age_s": READER_MAX_AGE_S}
     prev = store.get(f"{prefix}/latest.json")
     if prev is not None:
         store.put(f"{prefix}/prev.json", prev, "public, max-age=60")
@@ -270,27 +282,85 @@ def store_from_env(env=os.environ):
     raise ValueError("PUBLIC_CACHE_STORE 는 r2 또는 local:<폴더>")
 
 
-def fetch_rows(client, now: _dt.datetime) -> List[dict]:
-    since = (now - _dt.timedelta(days=7)).isoformat()
-    res = (client.table("community_posts").select(",".join(FIELDS))
-           .gte("collected_at", since).order("collected_at", desc=True).limit(FETCH_LIMIT).execute())
-    return list(res.data or [])
+def fetch_since(client, since: _dt.datetime, page: int = PAGE_ROWS, max_pages: int = MAX_PAGES) -> List[dict]:
+    """collected_at >= since 인 행을 11개 열만, (collected_at, id) 내림차순 키셋 페이지로 끝까지 읽는다(빈 페이지 = 끝)."""
+    out: List[dict] = []
+    cursor: Optional[Tuple[str, str]] = None
+    for _ in range(max_pages):
+        q = client.table("community_posts").select(",".join(FIELDS)).gte("collected_at", since.isoformat())
+        if cursor:
+            ts, pid = cursor
+            q = q.or_(f'collected_at.lt."{ts}",and(collected_at.eq."{ts}",id.lt.{pid})')
+        rows = list(q.order("collected_at", desc=True).order("id", desc=True).limit(page).execute().data or [])
+        if not rows:
+            return out
+        out.extend(rows)
+        last = rows[-1]
+        ts, pid = str(last.get("collected_at") or ""), str(last.get("id") or "")
+        if not TS_RE.match(ts) or not UUID_RE.match(pid):
+            raise ValueError("페이지 경계 값 형식 오류")
+        cursor = (ts, pid)
+    raise RuntimeError("페이지 상한 초과")
+
+
+def _state_key(prefix: str) -> str:
+    return f"{prefix}/state/state.json"
+
+
+def load_state(store, prefix: str) -> Optional[dict]:
+    """직전 상태(차단 안 된 최근 7일 행 · 공개 필드만). 없거나 형식이 다르면 None(= 전체 읽기)."""
+    try:
+        raw = store.get(_state_key(prefix))
+        if raw is None:
+            return None
+        st = json.loads(raw.decode("utf-8"))
+        if (st.get("v") != STATE_VERSION or _ts(st.get("as_of")) is None or _ts(st.get("full_at")) is None
+                or not isinstance(st.get("rows"), list)):
+            return None
+        return st
+    except Exception:  # noqa: BLE001 — 깨진 상태는 전체 읽기로 대신한다
+        return None
 
 
 def run_publish(get_client: Callable, is_blocked: Callable[[str], bool], now: Optional[_dt.datetime] = None,
-                env=os.environ, run_id: Optional[str] = None) -> str:
+                env=os.environ, run_id: Optional[str] = None, rules_rev: Optional[Callable[[], str]] = None) -> str:
     """크롤러 실행 끝에 부른다. 반환: 'disabled' | 'published' | 'failed'. 예외를 밖으로 내보내지 않는다."""
     if not enabled(env):
         return "disabled"
     now = now or _dt.datetime.now(_dt.timezone.utc)
     try:
         store = store_from_env(env)
-        rows = fetch_rows(get_client(), now)
-        files, deny = build(rows, is_blocked, now)
+        prefix = env.get("PUBLIC_CACHE_PREFIX", DEFAULT_PREFIX)
+        rules = rules_rev() if rules_rev else ""
+        if not REV_RE.match(rules):
+            raise ValueError("rules_rev 없음")
+        client = get_client()                       # DB 연결이 안 되면 저장소(상태)도 건드리지 않는다
+        st = load_state(store, prefix)
+        full = (st is None or now - _ts(st["full_at"]) >= FULL_EVERY or now - _ts(st["as_of"]) >= STATE_GAP_MAX)
+        week = now - _dt.timedelta(days=7)
+        pool: Dict[str, dict] = {} if full else {r["id"]: r for r in st["rows"] if isinstance(r, dict) and _valid(r)}
+        read = fetch_since(client, week if full else _ts(st["as_of"]) - DELTA_MARGIN)
+        for r in read:
+            if not _valid(r):
+                continue
+            if is_blocked(r.get("title") or ""):
+                pool.pop(r["id"], None)
+            else:
+                pool[r["id"]] = {k: r.get(k) for k in FIELDS}
+        # 이번에 다시 보는 차단 규칙으로 상태도 거른다(새로 차단된 글은 상태·게시 모두에서 빠진다) · 7일 지난 행 정리
+        rows = [r for r in pool.values() if _ts(r["collected_at"]) >= week and not is_blocked(r.get("title") or "")]
+        files = build(rows, is_blocked, now)
         rid = run_id or now.strftime("%Y%m%d%H%M%S")
-        ptr = publish(store, rid, files, deny, now, env.get("PUBLIC_CACHE_PREFIX", DEFAULT_PREFIX))
+        ptr = publish(store, rid, files, now, rules, prefix)
+        state = {"v": STATE_VERSION, "as_of": now.isoformat(), "full_at": now.isoformat() if full else st["full_at"],
+                 "rows": sorted(rows, key=lambda r: r["id"])}
+        try:
+            store.put(_state_key(prefix), _dumps(state), "private, no-store")
+        except Exception as e:  # noqa: BLE001 — 다음 실행이 전체 읽기로 대신한다
+            logger.warning(f"[public_cache] 상태 저장 실패(다음 실행 전체 읽기): {type(e).__name__}")
         total = sum(m["bytes"] for m in ptr["files"].values())
-        logger.info(f"[public_cache] 게시 run={rid} rows={len(rows)} files={len(files)} bytes={total} deny={len(deny)}")
+        logger.info(f"[public_cache] 게시 run={rid} read={'full' if full else 'delta'} rows_read={len(read)} "
+                    f"rows={len(rows)} files={len(files)} bytes={total}")
         return "published"
     except Exception as e:  # noqa: BLE001 — 크롤러 본 작업과 격리
         logger.warning(f"[public_cache] 게시 실패(마지막 정상 결과 유지): {type(e).__name__}")

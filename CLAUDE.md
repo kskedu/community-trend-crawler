@@ -111,13 +111,13 @@ cron-job.org 설정은 코드로 검증 불가. 재활성화 전 **사용자가 
 `publisher/public_cache.py` — 웹·앱이 회원·게스트마다 `community_posts` 를 직접 조회하던 목록을, full 실행마다 한 번 만든 정적 JSON(R2)으로 대신 제공하기 위한 게시기.
 **`PUBLIC_CACHE_ENABLED=1` 이 아니면 아무것도 하지 않는다**(DB 읽기도 없음). DB 저장 정책은 그대로다(예전 앱 호환 · 저장 축소 M 은 예전 앱 비중 확인 뒤 별도).
 
-- 원천: 저장이 성공한 실행만, DB 최근 7일을 **한 번** 읽는다(웹 목록 select 와 같은 11개 필드 · 최대 5000행). DB 를 직접 읽는 예전 앱과 같은 목록이 된다.
-- 파일: (창 w3h·w12h·w24h·w7d) × (all + 글이 있는 사이트) → 정렬 score·comments·views 별 상위 200 의 순서(웹 `_sortOrder` 와 같음 · 3시간 창 score 만 null 뒤).
-- 공개 필드만: click_count·fav_count·본문·회원·인증·관리자 정보 없음. 차단 키워드는 공개하지 않고, 지금 차단 규칙(`is_noise`)에 걸리는 최근 7일 글 id 만 포인터 `deny_ids` 로 공개한다.
+- 원천(r2 · DB 읽기 최소화): 저장이 성공한 full 실행만. 웹 목록 select 와 같은 11개 열만 읽는다. 평소에는 **변경분만**(`collected_at >= 직전 읽기 - 10분` · 이번 실행이 저장한 행 정도) 읽고, 최근 7일 전체는 하루 1회(또는 상태 없음·깨짐·6시간 공백)만 읽는다. 둘 다 (collected_at, id) 키셋 1000행 페이지로 끝까지 읽어 PostgREST 최대 행 수에 잘리지 않는다. 이어 가기 상태는 같은 저장소 `<prefix>/state/state.json`(차단 안 된 최근 7일 행의 공개 11개 열만 · `private, no-store`).
+- 파일: (창 w3h·w12h·w24h·w7d) × (all + 글이 있는 사이트) → 정렬 score·comments·views 별 상위 200 의 순서(웹 `_sortOrder` 와 같음 · 3시간 창 score 만 null 뒤). 200 을 넘는 스크롤은 지금처럼 DB(노출 범위 변경 없음).
+- 공개 필드만: click_count·fav_count·본문·회원·인증·관리자 정보 없음. **차단 글은 게시 파일·상태 파일에 넣지 않고, 차단 키워드·차단 글 id 목록도 공개하지 않는다**(r1 deny_ids 철회). 포인터에는 규칙 지문 `rules_rev`(`processor.filter.rules_rev` · sha256 앞 16자리)만 둔다. 새로 차단된 글은 다음 full 실행에서 빠지고, 차단이 풀린 글은 다음 7일 전체 읽기(최대 24시간)에서 돌아온다.
 - 게시: `<prefix>/v/<run>/…json`(immutable) 전부 업로드 → 다시 내려받아 sha256 확인 → 직전 latest 를 prev.json 으로 → **latest.json 마지막**(max-age 60). 실패하면 latest 불변(마지막 정상 결과 유지). 실패는 경고 로그(예외 종류만)로 끝나고 실행 결과·종료 코드는 바뀌지 않는다.
-- 클라이언트 계약(`tests/test_public_cache.py` `reference_read`): latest 포인터가 깨지면 prev 로 가지 않고 DB 로(기기에 저장한 마지막 deny_ids 로 거름) · latest 파일이 깨지면 prev 를 latest 의 deny_ids 로 걸러 사용 → 차단 글이 대체 경로로 다시 보이지 않는다.
+- 클라이언트 계약(`tests/test_public_cache.py` `reference_read`): 포인터가 깨졌거나 `max_age_s`(2시간)보다 오래되면 DB 경로(지금 동작) · latest 파일이 깨지면 **rules_rev 가 같고 2시간 안의** prev 만 쓰고 아니면 DB → 차단 직후 이전 결과로 다시 보이지 않는다. 브라우저·CDN 재사용은 포인터 max-age 60초 안. DB 경로는 지금처럼 이미 저장된 글에 새 차단을 소급하지 않는다(기존 동작 · 근본 해결은 DB 숨김 표시 + RLS = 스키마 변경, Owner 결정).
 - 저장소 env(켤 때만 · secret/env 변경 = Owner 승인): `PUBLIC_CACHE_STORE=r2` · `R2_ACCOUNT_ID` · `R2_BUCKET` · `R2_ACCESS_KEY_ID` · `R2_SECRET_ACCESS_KEY`(그 버킷 하나로 한정한 객체 읽기·쓰기 토큰 — 게시 뒤 재확인에 읽기 필요) · 선택 `PUBLIC_CACHE_PREFIX`(기본 `community/v1`). 로컬 확인은 `PUBLIC_CACHE_STORE=local:<폴더>`.
-- 지난 버전 정리: 코드 없음 → 버킷 수명 규칙 `<prefix>/v/` 7일. 서명은 표준 라이브러리 SigV4(AWS 공식 예제 값으로 시험).
+- 지난 버전 정리: 코드 없음 → 버킷 수명 규칙 `<prefix>/v/` 7일(결과는 2시간 지나면 쓰지 않으므로 크롤러가 7일 넘게 멈춰 지워져도 클라이언트 동작은 같다 — DB 경로). 서명은 표준 라이브러리 SigV4(AWS 공식 예제 값으로 시험).
 
 ## 구조
 

@@ -1,3 +1,5 @@
+import hashlib
+import json
 import re
 import logging
 from typing import List
@@ -109,6 +111,18 @@ def is_noise(title: str) -> bool:
         if pattern.search(t):
             return True
     return False
+
+
+def rules_rev() -> str:
+    """지금 차단 규칙(제목 길이·키워드·패턴)의 지문 — sha256 앞 16자리.
+
+    공개 캐시 포인터에 넣어 「두 게시 결과가 같은 규칙으로 만들어졌는지」만 알린다(규칙 원문은 공개하지 않는다).
+    클라이언트는 latest 파일이 깨졌을 때 규칙 지문이 같은 prev 만 대신 쓴다 → 차단 직후 이전 결과로 재노출되지 않는다.
+    """
+    _ensure_loaded()
+    body = json.dumps({"min": MIN_TITLE_LENGTH, "k": sorted(_block_keywords),
+                       "p": sorted(p.pattern for p in _compiled_patterns)}, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()[:16]
 
 
 # 하위 호환 alias
