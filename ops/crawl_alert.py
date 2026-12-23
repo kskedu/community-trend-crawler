@@ -8,6 +8,10 @@ Supabase Dashboard 의 Healthy 표시는 쓰지 않는다 — 실제 저장 성�
   → 연속 2회째에 한 번만. 3회째부터는 보내지 않는다.
 - 복구 알림(RECOVERED): 이번 실행 정상 + 직전 2회 연속 실패(= 장애 알림을 보낸 상태)
   → 한 번만. 실패 1회 뒤 정상은 알리지 않는다.
+- 문구(2026-12-23): 장애 알림 제목에 분류를 붙인다 — 코드 오류(모듈 불러오기 실패) · DB 저장 장애(DB 응답 없음) ·
+  DB 저장 실패 · 크롤러 실행 오류(결과 파일 없음 — stderr 사본 끝의 예외 **타입 이름**만 표시, DB 장애로 확인된 것 아님).
+  복구 알림은 「크롤러 정상 실행 복구」 — 직전 실패가 DB 장애였다고 말하지 않는다(12-22 Python 문법 오류 뒤 「DB 저장 복구」 오해).
+  사이트 알림은 원인(접속 거부·연결 시간 초과 등 · 결과 파일 site_error)과 이번 실행 DB 저장 정상 여부를 함께 보인다.
 - 직전 실행은 '완료 순서'로 본다. 겹친 실행(큐 지연·healthcheck dispatch)에서 늦게 끝난 쪽이
   먼저 끝난 실패를 보고 판정하므로 장애 알림이 빠지지 않는다. 한계: 실행은 알림 단계가 끝난
   뒤에야 completed 가 되므로, 알림 단계가 같은 수십 초 안에 겹친 실행들은 서로를 진행 중으로
@@ -63,6 +67,7 @@ import http.client
 import json
 import logging
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -174,7 +179,40 @@ def _kst(iso):
         return "확인 불가"
 
 
-def build_message(decision, state, outcome, history, auth, run_url):
+def failure_class(state, outcome, crash_type=None):
+    """장애 알림 제목의 분류(한글) — 결과 파일·step 결과만 쓴다(추가 DB 조회 없음)."""
+    o = outcome or {}
+    if o.get("load_failed"):
+        return "코드 오류(모듈 불러오기 실패 · DB 장애 아님)"
+    if state == "FAILED":
+        return "DB 저장 장애(DB 응답 없음)" if o.get("db_unavailable") else "DB 저장 실패"
+    if crash_type:
+        return f"크롤러 실행 오류({crash_type} · 코드 오류 가능 · DB 장애로 확인된 것 아님)"
+    return "크롤러 실행 오류(원인 미상 · 시간 초과·코드 오류 가능 · DB 장애로 확인된 것 아님)"
+
+
+def crash_type_from(path):
+    """크롤러 step 의 stderr 사본 끝에서 마지막 예외 **타입 이름**만 읽는다(메시지·경로·값은 읽지 않는다). 없으면 None."""
+    if not path:
+        return None
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 16384))
+            tail = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return None
+    for line in reversed(tail):
+        m = _CRASH_RE.match(line.strip())
+        if m:
+            return m.group(1).rsplit(".", 1)[-1][:60]
+    return None
+
+
+_CRASH_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Interrupt|Exit))(?::|$)")
+
+
+def build_message(decision, state, outcome, history, auth, run_url, crash_type=None):
     last_ok = next((t for c, t in history if c == "success"), None)
     if decision == "DOWN":
         kinds = "-"
@@ -191,7 +229,7 @@ def build_message(decision, state, outcome, history, auth, run_url):
         else:
             this_run = "필수 DB 저장 실패" if state == "FAILED" else "실패(원인 미상·결과 파일 없음)"
         lines = [
-            "🚨 [StartHub] 크롤러 2회 연속 실패",
+            f"🚨 [StartHub] 크롤러 2회 연속 실패 — {failure_class(state, outcome, crash_type)}",
             "",
             f"이번 실행: {this_run}",
             "직전 실행: 실패(원인은 해당 실행 로그에서 확인 — DB 외 실패일 수 있음)",
@@ -208,9 +246,10 @@ def build_message(decision, state, outcome, history, auth, run_url):
                 break
             first_fail = t
         lines = [
-            "✅ [StartHub] 크롤러 DB 저장 복구",
+            "✅ [StartHub] 크롤러 정상 실행 복구",
             "",
-            "근거: 이번 실행의 필수 저장 성공(Dashboard 표시가 아니라 실제 저장)",
+            "근거: 이번 실행의 필수 DB 저장 성공(Dashboard 표시가 아니라 실제 저장)",
+            "직전 실패 원인은 장애 알림의 분류 참고 — DB 장애가 아니었을 수 있음",
             f"연속 실패 시작: {_kst(first_fail) if first_fail else '확인 불가'}",
             f"Auth health: {auth}",
         ]
@@ -278,6 +317,17 @@ SITE_LABELS = {"clien": "클리앙", "ruliweb": "루리웹", "ppomppu": "뽐뿌"
                "inven": "인벤", "dcinside": "디시인사이드", "humoruniv": "웃긴대학", "82cook": "82쿡", "theqoo": "더쿠",
                "slrclub": "SLR클럽", "todayhumor": "오늘의유머", "etoland": "이토랜드", "instiz": "인스티즈",
                "ygosu": "와고", "natepann": "네이트판"}
+# 수집 실패 원인(결과 파일 site_error · main.py) → 한글. 외부 접근 제한·연결 문제와 코드 결함을 구분해 보인다.
+SITE_ERROR_LABELS = {"http_403": "접속 거부(403)", "http_429": "요청 제한(429)", "http_4xx": "요청 오류(4xx)",
+                     "http_5xx": "사이트 서버 오류(5xx)", "connect_timeout": "연결 시간 초과",
+                     "read_timeout": "응답 시간 초과", "connection_error": "연결 실패",
+                     "empty": "빈 결과(구조 변경·파싱 실패 가능)", "load_failed": "코드 오류(모듈 불러오기 실패)",
+                     "other": "기타 오류"}
+
+
+def _site_cause(site_error, site):
+    kind = (site_error or {}).get(site) if isinstance(site_error, dict) else None
+    return SITE_ERROR_LABELS.get(kind, "원인 기록 없음") if kind else "원인 기록 없음"
 
 
 def site_alerts(site_status, prev_streak):
@@ -304,14 +354,20 @@ def site_alerts(site_status, prev_streak):
     return out, new
 
 
-def build_site_message(alerts, run_url):
+def build_site_message(alerts, run_url, site_error=None, db_ok=None):
+    """site_error: 이번 실행의 실패 원인 {site: kind} · db_ok: 이번 실행 필수 DB 저장 정상 여부(None = 모름)."""
     down = [s for s, d in alerts if d == "DOWN"]
     rec = [s for s, d in alerts if d == "RECOVERED"]
     lines = []
     if down:
-        lines += [f"⚠️ [StartHub] 커뮤니티 사이트 수집 {SITE_STREAK}회 연속 실패(약 {SITE_STREAK}시간)", ""]
-        lines += [f"- {SITE_LABELS.get(s, s)}" for s in down]
-        lines += ["", "다른 사이트는 수집·저장됨. 화면은 마지막 수집 글을 그대로 보여 준다(메뉴 자동 숨김 없음). 복구 시 1회 알림."]
+        lines += [f"⚠️ [StartHub] 커뮤니티 사이트 수집 {SITE_STREAK}회 연속 실패(약 {SITE_STREAK}시간) — 외부 사이트 문제", ""]
+        lines += [f"- {SITE_LABELS.get(s, s)}: {_site_cause(site_error, s)}" for s in down]
+        lines += [""]
+        if db_ok is True:
+            lines += ["DB 저장: 정상(이번 실행 필수 저장 성공) — DB 장애 아님"]
+        elif db_ok is False:
+            lines += ["DB 저장: 이번 실행에 문제 있음 — 별도 크롤러 장애 알림 참고"]
+        lines += ["다른 사이트는 수집·저장됨. 화면은 마지막 수집 글을 그대로 보여 준다(메뉴 자동 숨김 없음). 복구 시 1회 알림."]
     if rec:
         if lines:
             lines.append("")
@@ -494,7 +550,8 @@ def run(env, now=None):
         run_url = f"{env['GITHUB_SERVER_URL']}/{env['GITHUB_REPOSITORY']}/actions/runs/{env['GITHUB_RUN_ID']}"
     if decision != "NONE":
         auth = auth_health(env.get("SUPABASE_URL", ""), env.get("SUPABASE_KEY", ""))
-        msg = build_message(decision, state, outcome, history, auth, run_url)
+        crash = crash_type_from(env.get("CRAWL_STDERR_PATH")) if state == "FAILED_UNKNOWN" else None
+        msg = build_message(decision, state, outcome, history, auth, run_url, crash_type=crash)
         sent = send_telegram(env.get("TELEGRAM_BOT_TOKEN", ""), env.get("TELEGRAM_CHAT_ID", ""), msg)
         logger.info("[crawl-alert] auth_health=%s", auth)
     # continue-on-error 로 step 이 실패 표시되지 않으므로, 알림을 못 보낸 경우는 Actions 주석으로
@@ -537,8 +594,9 @@ def run(env, now=None):
         if site_reason.startswith("streak_restart") and any(v == "failed" for v in site_status.values()):
             print(f"::warning title=site streak restarted::직전 연속 실패 기록을 읽지 못해 다시 센다({site_reason})")
     if site_list:
+        db_ok = True if state == "OK" else (False if state in ("FAILED", "FAILED_UNKNOWN") else None)
         site_sent = send_telegram(env.get("TELEGRAM_BOT_TOKEN", ""), env.get("TELEGRAM_CHAT_ID", ""),
-                                  build_site_message(site_list, run_url))
+                                  build_site_message(site_list, run_url, (outcome or {}).get("site_error"), db_ok))
         if site_sent is False:
             print("::warning title=site alert not delivered::커뮤니티 사이트 알림 전송 실패 — Telegram 미전달")
     if isinstance(site_status, dict):
