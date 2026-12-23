@@ -409,8 +409,8 @@ class FetchSince(unittest.TestCase):
         self.assertEqual(c.requests, 1)
 
 
-class DeltaState(unittest.TestCase):
-    """변경분 읽기로 이어 만든 결과 = 같은 시점 7일 전체 읽기 결과 · 평소 읽는 행 수가 작다."""
+class _DeltaBase(unittest.TestCase):
+    """변경분 시험 공용(시험 메서드 없음)."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -422,16 +422,23 @@ class DeltaState(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def _run(self, now, blocked=_blocked):
+    def _run(self, now, blocked=_blocked, rules=REV1, expect="published"):
         c = FakeClient(self.db)
-        r = pc.run_publish(lambda: c, blocked, now, env=self.env, rules_rev=lambda: REV1)
-        self.assertEqual(r, "published")
+        r = pc.run_publish(lambda: c, blocked, now, env=self.env, rules_rev=lambda: rules)
+        self.assertEqual(r, expect)
         return c
 
     def _latest_files(self):
         st = pc.LocalStore(self.tmp.name)
         p = json.loads(st.get("community/v1/latest.json"))
         return {n: json.loads(st.get(m["key"])) for n, m in p["files"].items()}
+
+    def _state(self):
+        return json.loads(pc.LocalStore(self.tmp.name).get("community/v1/state/state.json"))
+
+
+class DeltaState(_DeltaBase):
+    """변경분 읽기로 이어 만든 결과 = 같은 시점 7일 전체 읽기 결과 · 평소 읽는 행 수가 작다."""
 
     def test_delta_equals_full_and_reads_little(self):
         c1 = self._run(NOW)
@@ -471,6 +478,8 @@ class DeltaState(unittest.TestCase):
             "24시간 지난 전체 읽기": json.dumps({**s, "full_at": (NOW - dt.timedelta(hours=23, minutes=30)).isoformat()}).encode(),
             "6시간 공백": json.dumps({**s, "as_of": (NOW - dt.timedelta(hours=5, minutes=30)).isoformat()}).encode(),
             "다른 버전": json.dumps({**s, "v": 99}).encode(),
+            "규칙 지문 없음(r2 첫 형식 상태)": json.dumps({k: v for k, v in s.items() if k != "rules"}).encode(),
+            "규칙 지문 다름": json.dumps({**s, "rules": REV2}).encode(),
         }
         for name, raw in cases.items():
             with self.subTest(name):
@@ -478,15 +487,120 @@ class DeltaState(unittest.TestCase):
                 c = self._run(NOW + dt.timedelta(minutes=31))
                 self.assertGreaterEqual(c.rows_read, len(self.db) - 1, name)    # 7일 전체 다시 읽기
 
-    def test_unblocked_returns_at_next_full_read(self):
-        self.db[200]["title"] = "차단어 있는 글 제목"
-        self._run(NOW)
-        self.db[200]["title"] = "이제 차단 풀린 글 제목"                       # 규칙이 풀림(키워드 삭제와 같은 효과)
+    def test_rules_change_rereads_week_and_unblocked_returns_next_run(self):
+        self.db[200]["title"] = "특수어 들어간 글 제목"
+        rule_a = lambda t: _blocked(t) or "특수어" in t                       # 관리자가 「특수어」 차단
+        self._run(NOW, rule_a, REV1)
+        self.assertNotIn(self.db[200]["id"], json.dumps(self._latest_files()))
+        self.assertNotIn(self.db[200]["id"], json.dumps(self._state()))
+        self.assertEqual(self._state()["rules"], REV1)
         t2 = NOW + dt.timedelta(hours=1)
+        c2 = self._run(t2, _blocked, REV2)                                    # 차단 해제(규칙 지문이 바뀜)
+        self.assertGreaterEqual(c2.rows_read, len(self.db) - 1)               # 7일 전체 다시 읽기
+        self.assertIn(self.db[200]["id"], json.dumps(self._latest_files()))   # 다음 실행에 바로 돌아온다
+        self.assertEqual(self._latest_files(), pc.build(self.db, _blocked, t2))
+        c3 = self._run(t2 + dt.timedelta(hours=1), _blocked, REV2)
+        self.assertLess(c3.rows_read, 120)                                    # 규칙이 그대로면 다시 변경분만
+
+
+class Consistency(_DeltaBase):
+    """수집 일부 실패·게시 실패·상태 저장 실패·중단 뒤 재개에서도 결과 = 같은 시점 DB 7일 전체로 만든 결과."""
+
+    def _touch(self, t, sites, n_new=10, base=7000):
+        """t 직전에 sites 의 글 일부가 다시 저장(수치·collected_at 갱신)되고 새 글이 들어온 상황."""
+        stamp = (t - dt.timedelta(minutes=4)).isoformat()
+        for r in [r for r in self.db if r["source_site"] in sites][:15]:
+            r.update(comments=r["comments"] + 3, views=r["views"] + 40, score=r["score"] + 2.5, collected_at=stamp)
+        for k in range(n_new):
+            site = sites[k % len(sites)]
+            self.db.append(_row(base + k, 0, site, score=60.0 + k, collected_at=stamp))
+
+    def test_partial_site_failure_keeps_failed_site_rows_like_db(self):
+        aging = _row(6000, 2.5, "clien", score=99.0)                          # 3시간 창 안 → 1시간 뒤 3.5시간
+        self.db.append(aging)
+        self._run(NOW)
+        self.assertIn(aging["id"], json.dumps(self._latest_files()["w3h/all"]))
+        t2 = NOW + dt.timedelta(hours=1)
+        self._touch(t2, ("ruliweb", "theqoo"))                                # clien 수집 실패 → clien 글은 다시 저장 안 됨
         self._run(t2)
-        self.assertNotIn(self.db[200]["id"], json.dumps(self._latest_files()))  # 변경분에 없어 아직 안 돌아옴(최대 24시간)
-        self._run(NOW + dt.timedelta(hours=24, minutes=1))
-        self.assertIn(self.db[200]["id"], json.dumps(self._latest_files()))     # 하루 1회 전체 읽기에서 돌아온다
+        files = self._latest_files()
+        self.assertEqual(files, pc.build(self.db, _blocked, t2))
+        self.assertNotIn(aging["id"], json.dumps(files["w3h/all"]))           # DB 기준처럼 3시간 창에서 나이 들어 빠지고
+        self.assertIn(aging["id"], json.dumps(files["w12h/all"]))             # 없어지지는 않는다(실패 = 삭제 아님)
+
+    def test_publish_failure_next_run_catches_up(self):
+        self._run(NOW)
+        before = pc.LocalStore(self.tmp.name).get("community/v1/latest.json")
+        t2 = NOW + dt.timedelta(hours=1)
+        self._touch(t2, SITES, base=7100)
+        with unittest.mock.patch.object(pc, "publish", side_effect=IOError("upload interrupted")):
+            self._run(t2, expect="failed")
+        self.assertEqual(pc.LocalStore(self.tmp.name).get("community/v1/latest.json"), before)  # 마지막 정상 결과 유지
+        t3 = NOW + dt.timedelta(hours=2)
+        self._touch(t3, ("clien",), base=7200)
+        c3 = self._run(t3)
+        self.assertLess(c3.rows_read, 200)                                    # 실패한 실행 몫까지 변경분으로
+        self.assertEqual(self._latest_files(), pc.build(self.db, _blocked, t3))
+        self.assertIn(_id(7100), json.dumps(self._latest_files()))
+
+    def test_state_save_failure_next_run_still_matches(self):
+        self._run(NOW)
+        t2 = NOW + dt.timedelta(hours=1)
+        self._touch(t2, SITES, base=7300)
+        real_put = pc.LocalStore.put
+
+        def put(store, key, data, cc):
+            if key.endswith("state/state.json"):
+                raise IOError("state put failed")
+            return real_put(store, key, data, cc)
+        with unittest.mock.patch.object(pc.LocalStore, "put", put):
+            self._run(t2)                                                     # 게시는 성공 · 상태만 못 씀
+        self.assertEqual(self._state()["as_of"], NOW.isoformat())             # 직전 상태가 남는다
+        t3 = NOW + dt.timedelta(hours=2)
+        self._touch(t3, ("theqoo",), base=7400)
+        self._run(t3)
+        self.assertEqual(self._latest_files(), pc.build(self.db, _blocked, t3))
+
+    def test_paused_then_resumed_within_gap_reads_delta_from_last_state(self):
+        self._run(NOW)                                                        # 이후 4시간 게시 중단(롤백·끄기)
+        for h in (1, 2, 3):
+            self._touch(NOW + dt.timedelta(hours=h), SITES, base=7500 + h * 20)
+        t4 = NOW + dt.timedelta(hours=4)
+        c = self._run(t4)
+        self.assertLess(c.rows_read, 300)
+        self.assertEqual(self._latest_files(), pc.build(self.db, _blocked, t4))
+
+
+class SaveContract(unittest.TestCase):
+    """변경분 읽기의 전제 = 지금 저장 정책. 저장 축소(M)로 비교 필드를 줄이거나 갱신 주기를 늘리면 여기서 실패한다
+    (M 은 크롤러 메모리 결과를 겹쳐 쓰는 게시기 변경과 함께 해야 한다 · evidence PUBLISHER-3)."""
+
+    CRAWLER_FIELDS = set(pc.FIELDS) - {"id", "source_url", "created_at", "collected_at"}
+
+    def test_compare_fields_cover_public_fields_and_refresh_within_3h(self):
+        from db import supabase as dbs
+        self.assertLessEqual(self.CRAWLER_FIELDS, set(dbs._POST_COMPARE_FIELDS))
+        self.assertLess(dbs.POST_REFRESH_SECONDS, 3 * 3600)
+
+    def test_changed_public_value_is_rewritten(self):
+        from db import supabase as dbs
+        now = dt.datetime(2026, 12, 23, 6, 0, tzinfo=dt.timezone.utc)
+        base = {"title": "충분히 긴 제목 기준", "source_site": "clien", "image_url": None,
+                "upvotes": 1, "comments": 2, "views": 30, "score": 5.0}
+        changed = {"title": "충분히 긴 제목 바뀜", "source_site": "ruliweb", "image_url": "https://img.example.test/a.jpg",
+                   "upvotes": 2, "comments": 3, "views": 31, "score": 6.0}
+        self.assertEqual(set(changed), self.CRAWLER_FIELDS)
+        old_seen = (now - dt.timedelta(minutes=10)).isoformat()
+        for f in sorted(self.CRAWLER_FIELDS):
+            with self.subTest(f):
+                same = dict(base, source_url="https://example.test/same")
+                diff = dict(base, source_url="https://example.test/diff", **{f: changed[f]})
+                existing = {u: dict(base, collected_at=old_seen) for u in (same["source_url"], diff["source_url"])}
+                with unittest.mock.patch.object(dbs, "_fetch_existing_posts", return_value=existing), \
+                        unittest.mock.patch.object(dbs, "_log_shadow"), unittest.mock.patch.object(dbs, "_dump_sim_input"), \
+                        unittest.mock.patch.object(dbs, "ledger", types.SimpleNamespace(db_unavailable=False)):
+                    got = dbs._select_rows_to_write(object(), [same, diff], now)
+                self.assertEqual([r["source_url"] for r in got], [diff["source_url"]])
 
 
 class SigV4(unittest.TestCase):

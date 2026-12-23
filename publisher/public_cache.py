@@ -6,7 +6,7 @@
 계약
 - **DB 읽기 최소화(r2 · Owner 12-23)**: 웹 목록과 같은 11개 열만 읽는다. 평소에는 **변경분만** 읽는다
   (`collected_at >= 직전 읽기 시각 - 10분` · 이번 실행이 저장한 행 정도). 최근 7일 전체는 하루 1회
-  (또는 상태가 없거나 깨졌거나 6시간 넘게 비었을 때)만 읽는다. 둘 다 (collected_at, id) 키셋 페이지 1000행씩
+  (또는 상태가 없거나 깨졌거나 6시간 넘게 비었거나 차단 규칙 지문이 바뀌었을 때)만 읽는다. 둘 다 (collected_at, id) 키셋 페이지 1000행씩
   읽어 PostgREST 최대 행 수(기본 1000)에 잘리지 않는다. 직전 결과는 상태 파일(`<prefix>/state/state.json`)로 이어 간다.
 - 창(window) 4개 = 웹 `_fetchPage` 기간: w3h(realtime·short) · w12h(halfday) · w24h(daily) · w7d(weekly).
   정렬 3종 = 웹 `_sortOrder`: score(3시간 창만 null 은 뒤 · 그 밖은 null 이 앞 = PostgREST `desc` 기본) ·
@@ -18,7 +18,12 @@
   차단 키워드는 공개하지 않는다(r1 의 deny_ids 철회 — 공개 id 로 어떤 글이 차단됐는지 드러나기 때문).
   포인터에는 규칙 지문 `rules_rev`(sha256 앞 16자리)만 둔다. 클라이언트는 latest 파일이 깨졌을 때 **규칙 지문이 같은**
   prev 만 쓰고, 다르면 DB 경로(지금 동작)로 간다 → 차단 직후 이전 결과로 다시 보이지 않는다.
-  차단이 풀린 글은 다음 전체 읽기(최대 24시간) 때 돌아온다.
+  차단이 풀린 글은 규칙이 바뀐 뒤 첫 실행에서 돌아온다(상태 파일에 규칙 지문을 남겨 다르면 7일 전체를 다시 읽는다).
+- **저장 정책에 기댄다(중요)**: 변경분 읽기는 「공개 필드(제목·사이트·이미지·추천·댓글·조회·점수)가 바뀐 글은 DB 에
+  다시 쓰여 collected_at 이 갱신되고, 안 바뀐 글도 110분마다 다시 쓰인다」는 지금 저장 정책(`db/supabase.py`
+  `_POST_COMPARE_FIELDS`·`POST_REFRESH_SECONDS`)이 전제다. 저장 축소 M(신규·제목 변경만 저장)으로 바꾸면 수치·점수만 바뀐
+  글이 변경분에 들어오지 않아 캐시 수치가 낡는다 → M 은 이번 실행의 크롤러 메모리 결과를 겹쳐 쓰는 설계와 함께 바꾼다.
+  `tests/test_public_cache.py` `SaveContract` 가 이 결속을 지킨다(저장 비교 필드를 줄이면 실패).
 - **오래된 결과 금지**: 포인터 `max_age_s`(2시간)보다 오래된 결과는 클라이언트가 쓰지 않고 DB 경로로 간다.
   크롤러가 길게 멈춰도 오래된 목록을 「최신」처럼 보이지 않는다(지금 DB 직접 조회와 같은 의미).
 - 게시: 버전 경로에 파일을 모두 올리고 다시 내려받아 해시를 확인한 뒤, 직전 포인터를 prev.json 으로 복사하고
@@ -336,7 +341,9 @@ def run_publish(get_client: Callable, is_blocked: Callable[[str], bool], now: Op
             raise ValueError("rules_rev 없음")
         client = get_client()                       # DB 연결이 안 되면 저장소(상태)도 건드리지 않는다
         st = load_state(store, prefix)
-        full = (st is None or now - _ts(st["full_at"]) >= FULL_EVERY or now - _ts(st["as_of"]) >= STATE_GAP_MAX)
+        # 차단 규칙이 바뀌면(rules_rev 다름) 7일 전체를 다시 읽는다 → 차단이 풀린 글이 다음 실행에 바로 돌아온다
+        full = (st is None or st.get("rules") != rules
+                or now - _ts(st["full_at"]) >= FULL_EVERY or now - _ts(st["as_of"]) >= STATE_GAP_MAX)
         week = now - _dt.timedelta(days=7)
         pool: Dict[str, dict] = {} if full else {r["id"]: r for r in st["rows"] if isinstance(r, dict) and _valid(r)}
         read = fetch_since(client, week if full else _ts(st["as_of"]) - DELTA_MARGIN)
@@ -353,11 +360,11 @@ def run_publish(get_client: Callable, is_blocked: Callable[[str], bool], now: Op
         rid = run_id or now.strftime("%Y%m%d%H%M%S")
         ptr = publish(store, rid, files, now, rules, prefix)
         state = {"v": STATE_VERSION, "as_of": now.isoformat(), "full_at": now.isoformat() if full else st["full_at"],
-                 "rows": sorted(rows, key=lambda r: r["id"])}
+                 "rules": rules, "rows": sorted(rows, key=lambda r: r["id"])}
         try:
             store.put(_state_key(prefix), _dumps(state), "private, no-store")
-        except Exception as e:  # noqa: BLE001 — 다음 실행이 전체 읽기로 대신한다
-            logger.warning(f"[public_cache] 상태 저장 실패(다음 실행 전체 읽기): {type(e).__name__}")
+        except Exception as e:  # noqa: BLE001 — 다음 실행은 남아 있는 직전 상태 시각부터 다시 읽는다(없으면 전체)
+            logger.warning(f"[public_cache] 상태 저장 실패(다음 실행은 직전 상태부터 다시 읽기): {type(e).__name__}")
         total = sum(m["bytes"] for m in ptr["files"].values())
         logger.info(f"[public_cache] 게시 run={rid} read={'full' if full else 'delta'} rows_read={len(read)} "
                     f"rows={len(rows)} files={len(files)} bytes={total}")
