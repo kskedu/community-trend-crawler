@@ -11,6 +11,7 @@ from urllib.parse import quote_plus
 from processor.dedup import dedup
 from processor.filter import filter_notices
 from processor.scorer import score_all
+from scrapers.retry import error_kind
 import json
 
 from db.supabase import (
@@ -142,16 +143,21 @@ KEYWORD_SCRAPERS = _load_sources([
 ], KEYWORD_LOAD_FAILED)
 
 
-def run(source_status=None):
+def run(source_status=None, site_error=None):
     all_posts = []
     # site_id/source -> "ok" | "failed"(수집 실패) | "save_failed"(DB 저장 실패) | "skipped"
     # caller(_main)가 넘기면 실행 요약에 쓴다.
     if source_status is None:
         source_status = {}
+    # 수집 실패 사이트의 원인 분류(scrapers.retry.ERROR_KINDS) — 알림이 한글로 보여 준다. DB 조회 없음.
+    if site_error is None:
+        site_error = {}
 
     # 모듈을 불러오지 못한 사이트는 수집 실패로 남긴다(운영 중단 사이트는 원래대로 skipped).
     for site_id in SCRAPER_LOAD_FAILED:
         source_status[site_id] = "skipped" if site_id in PAUSED_SCRAPERS else "failed"
+        if source_status[site_id] == "failed":
+            site_error[site_id] = "load_failed"
 
     for scraper in SCRAPERS:
         if scraper.site_id in PAUSED_SCRAPERS:
@@ -167,9 +173,13 @@ def run(source_status=None):
             # 403), scraper.last_status로 failed/skipped를 구분한다. BaseScraper 기반이
             # 아닌 scraper가 추가돼도 AttributeError 없이 failed로 방어.
             source_status[scraper.site_id] = "ok" if posts else getattr(scraper, "last_status", "failed")
+            if source_status[scraper.site_id] == "failed":
+                # 요청 실패를 scraper 가 삼켰으면 그 원인, 요청은 됐는데 0건이면 빈 결과(구조 변경·파싱 실패 가능).
+                site_error[scraper.site_id] = getattr(scraper, "last_error_kind", None) or "empty"
         except Exception as e:
             logger.error(f"[{scraper.site_id}] 실패: {e}")
             source_status[scraper.site_id] = "failed"
+            site_error[scraper.site_id] = getattr(scraper, "last_error_kind", None) or error_kind(e)
 
     logger.info(f"총 수집: {len(all_posts)}건")
 
@@ -1223,7 +1233,7 @@ OPTIONAL_SAVE_SOURCES = {"google_trends", "news_top_bundle"}
 
 
 def summarize_run(mode, source_status, news_outcome, entries, db_unavailable, keyword_sources=None,
-                  load_failed=None, site_ids=()):
+                  load_failed=None, site_ids=(), site_error=None):
     """실행 결과를 OK / PARTIAL / FAILED 로 판정한다(순수 함수).
 
     - FAILED: 필수 DB 저장이 1건이라도 실패했다. DB 무응답으로 news_top 이 저장 없이 끝난
@@ -1234,6 +1244,7 @@ def summarize_run(mode, source_status, news_outcome, entries, db_unavailable, ke
     load_failed: 모듈을 불러오지 못한 소스 {id: 예외 타입}(코드 결함). 결과 파일에 따로 남긴다.
     site_ids: 커뮤니티 사이트 id — 결과 파일 site_status({id: ok·failed·skipped …})로 남겨 알림 단계가
       사이트별 연속 실패를 본다(ops/crawl_alert.py site_alerts). 판정(OK·PARTIAL·FAILED)은 바꾸지 않는다.
+    site_error: 수집 실패 사이트의 원인 분류 {id: kind} — 결과 파일 site_error(실패 사이트만)로 남겨 알림이 한글로 보여 준다.
     """
     required_failed = []
     optional_failed = []
@@ -1275,6 +1286,8 @@ def summarize_run(mode, source_status, news_outcome, entries, db_unavailable, ke
         "keyword_sources": keyword_sources or {},
         "load_failed": dict(sorted((load_failed or {}).items())),
         "site_status": {s: (source_status or {})[s] for s in sorted(site_ids or ()) if s in (source_status or {})},
+        "site_error": {s: (site_error or {}).get(s) or "other" for s in sorted(site_ids or ())
+                       if (source_status or {}).get(s) == "failed"},
     }
 
 
@@ -1320,8 +1333,9 @@ def _main(mode):
     _news_top_outcome = None
     _keyword_sources = None
     source_status = {}
+    site_error = {}
     if mode == "full":
-        run_ok = run(source_status)
+        run_ok = run(source_status, site_error)
     elif mode == "news_top_only":
         logger.info("[mode] news_top_only — 커뮤니티 수집 생략, 포털 키워드+news_top 갱신")
         _collect_keyword_caches(source_status)
@@ -1333,7 +1347,8 @@ def _main(mode):
                             list(save_ledger.entries), save_ledger.db_unavailable,
                             keyword_sources=_keyword_sources,
                             load_failed={**SCRAPER_LOAD_FAILED, **KEYWORD_LOAD_FAILED},
-                            site_ids=COMMUNITY_SITE_IDS if mode == "full" else ())
+                            site_ids=COMMUNITY_SITE_IDS if mode == "full" else (),
+                            site_error=site_error)
     _emit_run_summary(summary)
     return 0 if run_ok and summary["status"] != "FAILED" else 1
 

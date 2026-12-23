@@ -45,11 +45,11 @@ full 실행은 로컬 3.12 시험을 통과한 f-string(식 안 백슬래시)이
 | 상황 | 실행 결과 |
 |---|---|
 | 정상 | `OK` |
-| 사이트 응답 실패·빈 결과 | `PARTIAL`(종료 0) — 알림 단계에서는 정상(필수 저장 성공)으로 본다. 키워드 source 는 source 별 장애 알림. 커뮤니티 사이트는 결과 파일 `site_status` 로 알림 단계가 사이트별 **연속 실패 횟수**를 이어 세어(artifact `crawl-site-streak` 최신 1개 · 2일 보관) **3회에 처음 닿을 때 1회·3회 이상이던 사이트의 첫 성공 1회** Telegram. skipped 는 횟수 그대로 · 직전 기록을 못 읽으면 1부터 다시 센다(영구 누락 대신 늦거나 1회 중복) · DB 조회 없음 · 메뉴 자동 숨김 없음. 실패 사이트는 실행마다 `::warning title=community sites failed` |
+| 사이트 응답 실패·빈 결과 | `PARTIAL`(종료 0) — 알림 단계에서는 정상(필수 저장 성공)으로 본다. 키워드 source 는 source 별 장애 알림. 커뮤니티 사이트는 결과 파일 `site_status` 로 알림 단계가 사이트별 **연속 실패 횟수**를 이어 세어(artifact `crawl-site-streak` 최신 1개 · 2일 보관) **3회에 처음 닿을 때 1회·3회 이상이던 사이트의 첫 성공 1회** Telegram. skipped 는 횟수 그대로 · 직전 기록을 못 읽으면 1부터 다시 센다(영구 누락 대신 늦거나 1회 중복) · DB 조회 없음 · 메뉴 자동 숨김 없음. 실패 사이트는 실행마다 `::warning title=community sites failed` · 알림에 원인(결과 파일 `site_error`: 접속 거부(403)·요청 제한(429)·연결/응답 시간 초과·사이트 서버 오류·빈 결과·코드 오류)과 이번 실행 DB 저장 정상 여부를 함께 표시(2026-12-23) |
 | 사이트 모듈 불러오기 실패(코드 결함) | `FAILED`(종료 1) — **다른 사이트·키워드·뉴스는 수집·저장한 뒤** 실패로 끝내 기존 연속 실패·복구 알림을 탄다. 결과 파일 `load_failed` · `::error title=crawler module load failed` · 알림 문구에 모듈명 |
 | 의도된 중단(`PAUSED_SCRAPERS`·키워드 `active=False`) | `skipped` — 실패가 아니다 |
 | 필수 DB 저장 실패·DB 무응답 | `FAILED`(종료 1) |
-| 공통 모듈(db·news·processor·config·models) 오류 | 실행 전체 실패(결과 파일 없음 → 알림 단계는 '원인 미상 실패'로 센다) — 성공으로 숨기지 않는다 |
+| 공통 모듈(db·news·processor·config·models) 오류 | 실행 전체 실패(결과 파일 없음 → 알림 단계는 '원인 미상 실패'로 센다) — 성공으로 숨기지 않는다. 장애 알림 제목은 「크롤러 실행 오류(예외 타입 · DB 장애로 확인된 것 아님)」 — 타입 이름은 crawler step stderr 사본(`CRAWL_STDERR_PATH` · runner 임시 폴더 · 업로드 안 함) 끝에서만 읽는다 |
 
 요청 timeout 은 사이트별 `REQUEST_TIMEOUT` 10초 × `RETRY_COUNT` 3회라 한 사이트 지연이 전체를 오래 막지 않는다(12-22 기준 최근 200회 실행 중앙 2.4분·90% 5.2분, job 한도 20분).
 
@@ -76,7 +76,7 @@ cron-job.org 와 동일 :17/:47·동일 모드로 **이중 트리거**되어 new
     - ⚠️ cron-job.org 실제 설정은 이 저장소로 확인할 수 없다 → 아래 "외부 확인 게이트" 참조.
 - **보조 실행원 = healthcheck.yml (stale 복구 전용)**: 매시 :23, `community_posts` 의 최신 `collected_at`(기존 `idx_community_posts_collected_at` 인덱스로 LIMIT 1 조회 — `created_at` 은 인덱스가 없어 전체 스캔+정렬이 됐다. `collected_at=not.is.null` 로 NULL 행을 제외하고, 최신값이 runner 시각보다 5분 넘게 미래면 판정하지 않고 step 을 실패시킨다) 기준 stale(≥120m)/down 시에만 crawl.yml 을 workflow_dispatch. **dispatch 전 crawl.yml 의 queued/in_progress run 을 확인**해 이미 실행 중이면 생략한다(중복 완화, check-then-act·비원자적). run 조회 실패 시 **fail-closed**(dispatch 생략). 텔레그램 알림 유지.
   - **2026-11-05 변경(장애 알림 V1)**: Supabase 조회는 `curl -m 20`, 응답 없음·오류 응답은 판정 불가로 step 실패(재촉발·알림 없음, 응답 원문 비출력). dispatch 전에 **main 브랜치 crawl.yml 직전 완료 실행**을 먼저 본다 — `failure` 이고 60분 안에 끝났으면 '저장 실패 중'으로 보고 재촉발·healthcheck 알림을 생략한다(장애 알림은 crawl.yml 알림 단계 담당, 중복 방지). 60분보다 오래된 실패는 크롤러 정지로 보고 정상 경로. dispatch 단계는 결과(`dispatched`·`skipped_active`·`skipped_lookup_failed`·`skipped_crawler_failing`·`dispatch_failed`)를 출력하고, Telegram 문구는 그 결과만 쓴다(요청 전송 ≠ 실행 완료). 알림 단계는 `always()` 라 요청 실패 때도 나가며, Telegram 전송 결과를 HTTP 코드로 확인해 실패는 step 실패로 드러낸다.
-- **장애 알림 = crawl.yml 마지막 단계(`ops/crawl_alert.py`, 2026-11-05)**: 새 Cron 없음. 이번 실행 결과 파일(`CRAWL_OUTCOME_PATH`)과 main 브랜치 직전 실행 결론(완료 순)으로 판단해 **실행 2회 연속 실패(필수 저장 실패 또는 원인 미상 실패 — 설치 실패·timeout 포함) 진입 시 Telegram 1회, 그 뒤 첫 필수 저장 성공 시 1회**. 결과 파일 누락·손상·이력 조회 실패·취소는 알리지 않는다(근거 없는 복구 금지). `if: always()`·`continue-on-error`·항상 exit 0(실행 결론 불변), 알림 미전달·판정 불가는 `::warning` 주석. 권한 `actions: read` 만 추가. 자동 재실행·DB 재시작 없음. 한계(동시 완료 시 누락·중복, step timeout outcome 미실측, job 미시작은 healthcheck 담당)는 모듈 docstring 참조.
+- **장애 알림 = crawl.yml 마지막 단계(`ops/crawl_alert.py`, 2026-11-05)**: 새 Cron 없음. 이번 실행 결과 파일(`CRAWL_OUTCOME_PATH`)과 main 브랜치 직전 실행 결론(완료 순)으로 판단해 **실행 2회 연속 실패(필수 저장 실패 또는 원인 미상 실패 — 설치 실패·timeout 포함) 진입 시 Telegram 1회, 그 뒤 첫 필수 저장 성공 시 1회**. 장애 알림 제목에 분류(코드 오류 · DB 저장 장애(DB 응답 없음) · DB 저장 실패 · 크롤러 실행 오류)를 붙이고, 복구 알림은 「크롤러 정상 실행 복구」로 직전 실패를 DB 장애로 단정하지 않는다(2026-12-23 · 12-22 문법 오류 뒤 「DB 저장 복구」 오해). 결과 파일 누락·손상·이력 조회 실패·취소는 알리지 않는다(근거 없는 복구 금지). `if: always()`·`continue-on-error`·항상 exit 0(실행 결론 불변), 알림 미전달·판정 불가는 `::warning` 주석. 권한 `actions: read` 만 추가. 자동 재실행·DB 재시작 없음. 한계(동시 완료 시 누락·중복, step timeout outcome 미실측, job 미시작은 healthcheck 담당)는 모듈 docstring 참조.
 - **수동 실행 = 비상·검증 전용**: crawl.yml workflow_dispatch(UI 또는 `gh workflow run`, mode 선택, default full).
 
 ### 장애 시 복구 절차
