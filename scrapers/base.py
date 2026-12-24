@@ -7,7 +7,7 @@ import requests
 from models import Post
 from scrapers.posted_at import now_kst
 from config import HEADERS, REQUEST_DELAY, REQUEST_TIMEOUT, RETRY_COUNT
-from scrapers.retry import retry_wait
+from scrapers.retry import error_kind, retry_wait
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +21,8 @@ class BaseScraper(ABC):
         # scrape() 내부에서 예외를 삼키고 빈 리스트를 반환하는 경우, 이 값으로
         # main.py가 failed/skipped를 구분한다. 기본 "failed" — skipped는 scraper가 직접 설정.
         self.last_status = "failed"
+        # 마지막으로 포기한 요청의 원인 분류(scrapers.retry.error_kind) — 수집 실패 때 결과 파일 site_error 로 간다.
+        self.last_error_kind = None
 
     def _posted_now(self):
         """게시 시각 해석의 기준 시각(KST). 시험에서 patch 한다."""
@@ -37,6 +39,7 @@ class BaseScraper(ABC):
                 logger.warning(f"[{self.site_id}] fetch 실패 ({attempt+1}/{RETRY_COUNT}): {e}")
                 wait = retry_wait(e, attempt)
                 if attempt == RETRY_COUNT - 1 or wait is None:
+                    self.last_error_kind = error_kind(e)
                     raise
                 if wait:
                     time.sleep(wait)
@@ -55,6 +58,7 @@ class BaseScraper(ABC):
                 logger.warning(f"[{self.site_id}] fetch 실패 ({attempt+1}/{RETRY_COUNT}): {e}")
                 wait = retry_wait(e, attempt)
                 if attempt == RETRY_COUNT - 1 or wait is None:
+                    self.last_error_kind = error_kind(e)
                     raise
                 if wait:
                     time.sleep(wait)

@@ -66,7 +66,8 @@ jobs:
           GOOGLE_TRENDS_PROVIDER: ${{ vars.GOOGLE_TRENDS_PROVIDER || 'rss' }}
           NEWS_DIAG_COMPACT_FIELDS: ${{ vars.NEWS_DIAG_COMPACT_FIELDS || '' }}
           NEWS_DIAG_GROUNDING_REASON: ${{ vars.NEWS_DIAG_GROUNDING_REASON || '' }}
-        run: python main.py "${{ steps.mode.outputs.RUN_MODE }}"
+        # stderr 사본은 알림 단계가 결과 파일 없이 끝난 실행의 예외 타입 이름만 읽는다(runner 임시 폴더 · 업로드하지 않음).
+        run: python main.py "${{ steps.mode.outputs.RUN_MODE }}" 2> >(tee "$RUNNER_TEMP/crawl-stderr.txt" >&2)
 
       # 게시글 저장 정책 연속 실행 시뮬레이션 입력(2026-12-22 · 관찰 전용). DB 와 무관 — URL·제목은 해시만.
       # 실행 결론에 영향 없게 continue-on-error · 파일이 없으면(news_top_only·조회 실패) 건너뛴다. 7일 뒤 자동 삭제.
@@ -92,6 +93,7 @@ jobs:
           CRAWL_STEP_OUTCOME: ${{ steps.crawl.outcome }}
           CRAWL_WORKFLOW_FILE: crawl.yml
           CRAWL_SITE_STREAK_PATH: ${{ runner.temp }}/site-streak.json
+          CRAWL_STDERR_PATH: ${{ runner.temp }}/crawl-stderr.txt
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}

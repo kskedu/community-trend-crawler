@@ -57,3 +57,32 @@ def retry_wait(exc: BaseException, attempt: int, now=None) -> Optional[float]:
     if isinstance(exc, requests.ConnectTimeout) and attempt >= 1:
         return None
     return 0.0
+
+
+# 사이트 수집 실패 원인 분류(2026-12-23 · 알림에 한글로 표시) — 결과 파일 site_error 의 값.
+#   외부 접근 제한(403·429)과 연결 문제·사이트 서버 오류·코드 결함을 구분한다. 우회 시도는 하지 않는다.
+ERROR_KINDS = ("http_403", "http_429", "http_4xx", "http_5xx", "connect_timeout", "read_timeout",
+               "connection_error", "empty", "load_failed", "other")
+
+
+def error_kind(exc: BaseException) -> str:
+    """예외 → 원인 분류(ERROR_KINDS 중 하나 · 빈 결과·모듈 오류는 호출자가 정한다)."""
+    if isinstance(exc, requests.HTTPError):
+        code = getattr(getattr(exc, "response", None), "status_code", None)
+        if code == 403:
+            return "http_403"
+        if code == 429:
+            return "http_429"
+        if isinstance(code, int) and 400 <= code < 500:
+            return "http_4xx"
+        if isinstance(code, int) and code >= 500:
+            return "http_5xx"
+        return "other"
+    # ConnectTimeout 은 ConnectionError·Timeout 둘 다의 하위 — 먼저 본다.
+    if isinstance(exc, requests.ConnectTimeout):
+        return "connect_timeout"
+    if isinstance(exc, requests.Timeout):
+        return "read_timeout"
+    if isinstance(exc, requests.ConnectionError):
+        return "connection_error"
+    return "other"
