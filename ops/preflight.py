@@ -29,7 +29,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORKFLOWS = (".github/workflows/crawl.yml", ".github/workflows/naver-press-popular.yml")
 PACKAGES = ("db", "keywords", "news", "news_naver_press", "ops", "processor", "scrapers")
 ENTRY_MODULES = ("config", "models", "main", "ops.crawl_alert", "news_naver_press.__main__")
-REQUIREMENTS = ("requirements.txt", "requirements-dev.txt", "constraints.txt")
+REQUIREMENTS = ("requirements.txt", "requirements-dev.txt", "requirements-pg.txt", "constraints.txt")
 _SKIP_DIRS = {".git", ".venv", "venv", "__pycache__", "node_modules"}
 
 

@@ -12,7 +12,7 @@ from postgrest.exceptions import APIError
 from postgrest.types import CountMethod, ReturnMethod
 from models import Post
 from news import publish
-from config import SUPABASE_URL, SUPABASE_KEY
+from config import SUPABASE_URL, SUPABASE_KEY, CRAWLER_DATABASE_URL
 
 logger = logging.getLogger(__name__)
 _client: Client = None
@@ -137,6 +137,11 @@ def _guarded_write(target: str, source: str, thunk: Callable, retry: bool = True
 
 def get_client() -> Client:
     global _client
+    if _client is None and CRAWLER_DATABASE_URL:
+        # 전용 DB 역할(표 4개·함수 1개 · 삭제 불가)로 연결한다. 연결이 안 돼도 서비스 키로 몰래 되돌아가지 않는다
+        #   — 저장 실패로 드러나 기존 알림을 탄다. 되돌리기는 이 비밀을 지우는 것(docs/crawler-db-role.md).
+        from db.pg_client import PgClient
+        _client = PgClient(CRAWLER_DATABASE_URL, timeout=DB_REQUEST_TIMEOUT_SECONDS)
     if _client is None:
         _client = create_client(
             SUPABASE_URL, SUPABASE_KEY,
