@@ -11,13 +11,18 @@
 | `community_posts` · `keyword_cache` · `news_issue_cache` | 읽기 · 추가 · 수정 |
 | `trend_block_keywords` | 읽기 |
 | `news_diag_record_run(jsonb, jsonb)` | 실행 |
-| 그 밖의 모든 표·함수, 모든 삭제 | 불가 |
+| 그 밖의 모든 표, 모든 삭제 | 불가 |
+
+**함수는 기본이 열림이다.** PostgreSQL 은 새 함수의 실행 권한을 누구에게나(PUBLIC) 준다. 소유자 권한으로 도는 `SECURITY DEFINER` 함수가 이렇게 열려 있으면 이 역할도 부를 수 있고, 직접 접속이라 `auth.uid()` 도 꾸밀 수 있다.
+- 운영에는 지금 그런 함수가 없다(2026-12-24 카탈로그 조회 0개). apply 파일은 하나라도 있으면 이름을 알리고 전체를 되돌린다.
+- 앞으로 `SECURITY DEFINER` 함수를 만들 때는 `REVOKE ALL … FROM PUBLIC` 을 함께 넣는다(apply 뒤에 생긴 함수는 자동으로 검사되지 않는다).
 
 ## 동작
 - `CRAWLER_DATABASE_URL` 이 비어 있으면 지금과 같다(`SUPABASE_KEY`).
 - 값이 있으면 `db/pg_client.py` 가 DB 에 직접 연결한다. 연결이 안 돼도 서비스 키로 되돌아가지 않는다 — 저장 실패로 끝나고 기존 연속 실패 알림을 탄다.
 - 원격 연결은 암호화(`sslmode=require` 이상)가 아니면 거부한다. 서버 인증서까지 확인하려면 주소에 `sslmode=verify-full&sslrootcert=<인증서 파일>` 을 쓴다.
-- 요청 1건 제한 30초, 응답이 없으면 35초에 연결을 끊는다.
+- 요청 1건 제한 30초, 응답이 없으면 35초에 연결을 끊는다. 새로 연결할 때는 접속 15초·첫 설정 15초 제한이 따로 있다.
+- 쉬는 동안 연결이 끊겼으면 읽기는 새 연결로 1회 다시 보낸다. 쓰기는 기존 `_guarded_write` 의 1회 재시도를 쓰고, 진단 함수는 다시 보내지 않는다.
 
 ## 드라이버(psycopg 3.3.11 · 2026-12-24 확인)
 - 배포처 PyPI. 내려받은 파일의 SHA-256 이 PyPI 공개값과 같다: `psycopg` `df7bcaea…c94e` · `psycopg-binary` macOS arm64 `b6d1745b…0242` · Linux x86_64(운영 runner 용) `bb026a3d…30cb`.
@@ -42,7 +47,7 @@
 
 ## 되돌리기
 - **기능 문제**: GitHub 비밀 `CRAWLER_DATABASE_URL` 을 지운다. 다음 실행부터 서비스 키로 저장한다. 데이터 복구는 필요 없다.
-- **유출 의심**: `docs/sql/crawler-writer-role-revoke.sql` 을 실행한다. 권한 회수 → 새 로그인 차단 → 열린 연결 끊기 순서다.
+- **유출 의심**: `docs/sql/crawler-writer-role-revoke.sql` 을 실행한다. 권한 회수 → 새 로그인 차단 → 열린 연결 끊기 순서다. 다시 켜는 방법은 그 파일 끝에 있다.
 
 ## 시험
 `tests/test_pg_client.py`

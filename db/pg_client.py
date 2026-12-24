@@ -143,7 +143,8 @@ class _Select:
             q += " ORDER BY " + ", ".join(self._order)
         if self._limit is not None:
             q += f" LIMIT {self._limit}"
-        text, _ = self._client._run(f"SELECT coalesce(json_agg(q), '[]'::json)::text FROM ({q}) q", self._params, True)
+        text, _ = self._client._run(f"SELECT coalesce(json_agg(q), '[]'::json)::text FROM ({q}) q", self._params, True,
+                                    retry=True)
         rows = json.loads(text)
         if not self._single:
             return SimpleNamespace(data=rows, count=None)
@@ -204,6 +205,8 @@ def ssl_kwargs(dsn: str) -> dict:
     """원격 연결은 암호화를 강제한다. 주소에 약한 sslmode 가 적혀 있으면 연결하지 않는다."""
     try:
         u = urlsplit(dsn)
+        if re.search(r"%(?![0-9A-Fa-f]{2})", dsn):            # 드라이버는 이 오류 문구에 비밀번호를 싣는다
+            raise ValueError
         ok = u.scheme in ("postgresql", "postgres") and bool(u.hostname) and bool(u.username) and u.port != 0
     except ValueError:                                        # 표준 라이브러리 오류 문구에는 주소(비밀번호)가 실릴 수 있다
         ok = False
@@ -250,7 +253,7 @@ class _Deadline:
                 s.shutdown(socket.SHUT_RDWR)
             finally:
                 s.close()
-        except OSError:
+        except Exception:  # noqa: BLE001 — 그 사이 이미 닫힌 연결
             pass
 
     def __enter__(self):
@@ -260,6 +263,13 @@ class _Deadline:
     def __exit__(self, *exc):
         self._t.cancel()
         return False
+
+
+def _close(conn):
+    try:
+        conn.close()
+    except Exception:  # noqa: BLE001 — 이미 끊긴 연결
+        pass
 
 
 class PgClient:
@@ -281,42 +291,62 @@ class PgClient:
     def close(self):
         conn, self._conn = self._conn, None
         if conn is not None:
-            try:
-                conn.close()
-            except Exception:  # noqa: BLE001 — 이미 끊긴 연결
-                pass
+            _close(conn)
 
     def _open(self):
-        conn = self._connect(self._dsn)
-        self._conn = conn
-        with conn.cursor() as cur:
-            cur.execute("SELECT set_config('TimeZone', 'UTC', false), set_config('statement_timeout', %s, false)",
-                        [str(int(self._timeout * 1000))])
-        return conn
-
-    def _run(self, sql: str, params: List[Any], fetch: bool):
-        deadline = None
+        conn = err = None
         try:
-            conn = self._conn or self._open()
-            with _Deadline(conn, self._timeout + 5) as deadline, conn.cursor() as cur:
+            conn = self._connect(self._dsn)
+        except Exception as e:  # noqa: BLE001 — 아래에서 종류별로 바꾼다
+            err = self._translate(e, False, None)
+        if err:
+            raise err
+        try:                                                  # 로그인 직후 답이 없을 때도 묶이지 않게 여기에도 제한을 둔다
+            self._call(conn, "SELECT set_config('TimeZone', 'UTC', false), set_config('statement_timeout', %s, false)",
+                       [str(int(self._timeout * 1000))], False, CONNECT_TIMEOUT_SECONDS)
+        except BaseException:
+            _close(conn)                                      # 설정이 안 된 연결은 다시 쓰지 않는다
+            raise
+        self._conn = conn
+
+    def _run(self, sql: str, params: List[Any], fetch: bool, retry: bool = False):
+        """retry: 읽기 전용. 쉬는 동안 끊긴 연결이면 새 연결로 1회만 다시 보낸다(쓰기는 _guarded_write 가 맡는다)."""
+        if self._conn is not None and retry:
+            try:
+                return self._call(self._conn, sql, params, fetch, self._timeout + 5)
+            except httpx.ConnectError:
+                pass
+        if self._conn is None:
+            self._open()
+        return self._call(self._conn, sql, params, fetch, self._timeout + 5)
+
+    def _call(self, conn, sql: str, params: List[Any], fetch: bool, limit: float):
+        deadline = _Deadline(conn, limit)
+        try:
+            with deadline, conn.cursor() as cur:
                 cur.execute(sql, params)
                 row = cur.fetchone() if fetch else None
                 return (row[0] if row else None), cur.rowcount
         except Exception as e:  # noqa: BLE001 — 아래에서 종류별로 바꾼다
-            err = self._translate(e, bool(deadline and deadline.fired))
+            err = self._translate(e, deadline.fired, conn)
         raise err
 
-    def _translate(self, e: Exception, timed_out: bool) -> Exception:
+    def _translate(self, e: Exception, timed_out: bool, conn) -> Exception:
         state = getattr(e, "sqlstate", None)
+        severity = getattr(getattr(e, "diag", None), "severity_nonlocalized", None)
         if timed_out:
             self.close()
             return httpx.ReadTimeout("db deadline")
         if state == "57014":                                  # statement_timeout
             return httpx.ReadTimeout("db statement timeout")
-        if isinstance(state, str) and state[:2] not in ("08", "57", "53"):
+        # 풀러는 다른 SQLSTATE(XX000 등)로도 연결을 끊는다 — 연결이 죽었으면 거부가 아니라 연결 문제다.
+        lost = severity in ("FATAL", "PANIC") or bool(getattr(conn, "closed", False))
+        if not lost and isinstance(state, str) and state[:2] not in ("08", "57", "53"):
             return APIError({"message": "db rejected", "code": state})
         # 연결 끊김(08)·서버 종료(57P0x)·연결 수 초과(53) 와 SQLSTATE 없는 드라이버 연결 오류. 다음 요청은 새로 연결한다.
-        if state or any(c.__name__ in ("OperationalError", "InterfaceError") for c in type(e).__mro__):
+        if lost or state or any(c.__name__ in ("OperationalError", "InterfaceError") for c in type(e).__mro__):
             self.close()
             return httpx.ConnectError("db connection")
+        if type(e).__module__.startswith("psycopg"):          # 문구에 주소·값이 실릴 수 있다
+            return RuntimeError(f"db driver error: {type(e).__name__}")
         return e                                              # 값 조립 오류 등 — 기존처럼 unknown 으로 분류된다

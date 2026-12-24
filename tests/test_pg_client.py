@@ -14,10 +14,11 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.request
-from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -54,8 +55,8 @@ def _err(state):
 class _Conn:
     """execute 를 기록하고 정해 둔 결과(값·예외)를 차례로 돌려준다."""
 
-    def __init__(self, results=()):
-        self.calls, self.results, self.closed, self.rowcount = [], list(results), False, 0
+    def __init__(self, results=(), setup=None):
+        self.calls, self.results, self.closed, self.rowcount, self.setup = [], list(results), False, 0, setup
 
     def cursor(self):
         return self
@@ -69,6 +70,8 @@ class _Conn:
     def execute(self, sql, params=None):
         self.calls.append((sql, list(params or [])))
         if "set_config" in sql:
+            if self.setup:
+                raise self.setup
             return
         r = self.results.pop(0) if self.results else "[]"
         if isinstance(r, Exception):
@@ -152,6 +155,47 @@ class TestErrors(unittest.TestCase):
             self.assertEqual(self.kind(_err(s)), ("network", True), s)
         self.assertEqual(self.kind(OperationalError(SECRET)), ("network", True))
 
+    def test_lost_connection_wins_over_the_error_code(self):
+        fatal = _err("XX000")
+        fatal.diag = SimpleNamespace(severity_nonlocalized="FATAL")
+        self.assertEqual(self.kind(fatal), ("network", True))
+        dead = _Conn([_err("XX000")])
+        dead.close()
+        c = client(_Conn())
+        c._conn = dead
+        with self.assertRaises(httpx.ConnectError):
+            c.rpc("news_diag_record_run", {"p_run": {}, "p_decisions": []}).execute()
+        self.assertEqual(self.kind(_err("XX000")), ("api_error", False))
+
+    def test_driver_error_text_is_not_passed_on(self):
+        e = type("ProgrammingError", (Exception,), {"__module__": "psycopg"})(SECRET)
+        self.assertEqual(self.kind(e), ("unknown", False))
+
+    def test_dropped_idle_connection_is_retried_once_for_reads_only(self):
+        read = lambda c: c.table("t").select("a").execute().data  # noqa: E731
+        gone = lambda: OperationalError(SECRET)  # noqa: E731
+        c = client(_Conn(["[]", gone()]), _Conn(['[{"a": 1}]', gone()]), _Conn([gone()]), _Conn())
+        read(c)
+        self.assertEqual(read(c), [{"a": 1}])
+        with self.assertRaises(httpx.ConnectError):            # 새 연결까지 끊기면 거기서 멈춘다
+            read(c)
+        c = client(_Conn([gone()]), _Conn())
+        with self.assertRaises(httpx.ConnectError):            # 방금 연 연결의 실패는 다시 보내지 않는다
+            read(c)
+        c = client(_Conn(["[]", gone()]), _Conn())
+        read(c)
+        with self.assertRaises(httpx.ConnectError):            # 함수 호출은 두 번 실행될 수 있어 다시 보내지 않는다
+            c.rpc("news_diag_record_run", {"p_run": {}, "p_decisions": []}).execute()
+
+    def test_connection_without_session_setup_is_never_used(self):
+        a, b = _Conn(setup=_err("57014")), _Conn(["[]"])
+        c = client(a, b)
+        with self.assertRaises(httpx.ReadTimeout):
+            c.table("t").select("a").execute()
+        self.assertTrue(a.closed)
+        c.table("t").select("a").execute()
+        self.assertIn("set_config", b.calls[0][0])
+
     def test_assembly_error_passes_through_as_unknown(self):
         with self.assertRaises(ValueError):
             client(_Conn()).table("t").upsert({"a": float("nan")}, on_conflict="a", **MIN).execute()
@@ -201,7 +245,7 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(pg_client.ssl_kwargs(LOCAL), {})
         for bad in (REMOTE + "?sslmode=disable", REMOTE + "?sslmode=prefer", REMOTE + "?host=evil.invalid", "",
                     f"postgresql://u:{SECRET}[@h/x", f"postgresql://u:{SECRET}@h:notaport/x", f"https://u:{SECRET}@h/x",
-                    f"postgresql://u:{SECRET}\u2100@h/x"):           # 표준 라이브러리는 이 오류 문구에 주소를 통째로 싣는다
+                    f"postgresql://u:{SECRET}%zz@h/x", f"postgresql://u:{SECRET}\u2100@h/x"):           # 표준 라이브러리는 이 오류 문구에 주소를 통째로 싣는다
             with self.assertRaises(ValueError) as cm:
                 PgClient(bad)
             self.assertNotIn(SECRET, str(cm.exception))
@@ -233,8 +277,14 @@ def _tool(name):
     return shutil.which(name)
 
 
+# 운영과 같게: postgres 는 최고 관리자가 아니고(CREATEROLE), 연결 끊기 권한은 있다(2026-12-24 운영 카탈로그).
+BOOTSTRAP = """
+CREATE ROLE postgres LOGIN CREATEROLE CREATEDB BYPASSRLS REPLICATION; GRANT pg_signal_backend TO postgres;
+ALTER DATABASE postgres OWNER TO postgres;
+"""
 SCHEMA = """
 CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN BYPASSRLS;
+GRANT service_role TO postgres;
 CREATE SCHEMA auth;
 CREATE FUNCTION auth.role() RETURNS text LANGUAGE sql STABLE AS $$ SELECT coalesce(current_setting('request.jwt.claims', true)::jsonb ->> 'role','') $$;
 CREATE TABLE community_posts(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), title text NOT NULL, content text, image_url text,
@@ -271,7 +321,7 @@ class TestParity(unittest.TestCase):
         cls.addClassCleanup(shutil.rmtree, cls.tmp, ignore_errors=True)
         data = os.path.join(cls.tmp, "d")
         env = dict(os.environ, LC_ALL="C")
-        subprocess.run([_tool("initdb"), "-D", data, "-U", "postgres", "--auth=trust", "-E", "UTF8", "--no-locale"],
+        subprocess.run([_tool("initdb"), "-D", data, "-U", "supabase_admin", "--auth=trust", "-E", "UTF8", "--no-locale"],
                        check=True, capture_output=True, env=env)
         with open(os.path.join(data, "pg_hba.conf"), "r+") as f:         # 전용 역할만 비밀번호(SCRAM)로 — 운영과 같다
             rest = f.read()
@@ -287,6 +337,7 @@ class TestParity(unittest.TestCase):
                         f"-h 127.0.0.1 -p {cls.port} -k {cls.tmp} -c timezone=UTC -c fsync=off -c ssl=on", "start"],
                        check=True, capture_output=True, env=env)
         cls.addClassCleanup(subprocess.run, [_tool("pg_ctl"), "-D", data, "-m", "immediate", "stop"], capture_output=True)
+        cls.admin(BOOTSTRAP, "supabase_admin")
         cls.admin(SCHEMA)
         with open(os.path.join(ROOT, "docs", "sql", "crawler-writer-role-apply.sql"), encoding="utf-8") as f:
             cls.admin(f.read())
@@ -322,8 +373,8 @@ class TestParity(unittest.TestCase):
             return s.getsockname()[1]
 
     @classmethod
-    def admin(cls, sql):
-        r = subprocess.run([_tool("psql"), "-X", "-h", "127.0.0.1", "-p", str(cls.port), "-U", "postgres", "-d", "postgres",
+    def admin(cls, sql, user="postgres"):
+        r = subprocess.run([_tool("psql"), "-X", "-h", "127.0.0.1", "-p", str(cls.port), "-U", user, "-d", "postgres",
                             "-At", "-q", "-v", "ON_ERROR_STOP=1"], input=sql, text=True, capture_output=True)
         if r.returncode:
             raise AssertionError(r.stderr)
@@ -427,17 +478,47 @@ class TestParity(unittest.TestCase):
     def test_role_cannot_delete_or_reach_member_data(self):
         run = self.pg._run
         for sql in ("DELETE FROM community_posts", "TRUNCATE keyword_cache", "SELECT data::text FROM user_data",
-                    "UPDATE trend_block_keywords SET value = 'x'", "SELECT count(*)::text FROM diag", "SET ROLE service_role",
+                    "UPDATE trend_block_keywords SET value = 'x'",
+                    "DELETE FROM keyword_cache", "DELETE FROM news_issue_cache", "DELETE FROM trend_block_keywords", "SELECT count(*)::text FROM diag", "SET ROLE service_role",
                     "CREATE TABLE public.x(i int)"):
             with self.assertRaises(APIError, msg=sql) as cm:
                 run(sql, [], False)
             self.assertEqual(cm.exception.code, "42501", sql)
 
+    def test_apply_stops_when_anything_else_is_reachable(self):
+        with open(os.path.join(ROOT, "docs", "sql", "crawler-writer-role-apply.sql"), encoding="utf-8") as f:
+            check = re.search(r"DO \$post\$.*?END \$post\$;", f.read(), re.S).group(0)
+        self.admin(check)
+        fn = "CREATE FUNCTION public.zz() RETURNS int LANGUAGE sql SECURITY DEFINER AS 'SELECT 1';"
+        self.admin(f"BEGIN; {fn} REVOKE ALL ON FUNCTION zz() FROM PUBLIC; {check} ROLLBACK;")
+        tables = ("community_posts", "keyword_cache", "news_issue_cache", "trend_block_keywords")
+        for widen, name in [(fn, "zz()"), ("GRANT SELECT ON user_data TO PUBLIC;", "user_data"),
+                            ("GRANT UPDATE (data) ON user_data TO crawler_writer;", "user_data"),
+                            ("GRANT INSERT ON trend_block_keywords TO crawler_writer;", "trend_block_keywords"),
+                            ("GRANT CREATE ON SCHEMA public TO crawler_writer;", "CREATE on schema public"),
+                            ("GRANT anon TO crawler_writer;", "role anon")] + [
+                               (f"GRANT DELETE ON {t} TO crawler_writer;", t) for t in tables]:
+            with self.assertRaises(AssertionError, msg=widen) as cm:
+                self.admin(f"BEGIN; {widen} {check} ROLLBACK;")
+            self.assertRegex(str(cm.exception), "STOP: .*: " + re.escape(name) + "\n")
+
     def test_revoke_file_blocks_the_role(self):
         with open(os.path.join(ROOT, "docs", "sql", "crawler-writer-role-revoke.sql"), encoding="utf-8") as f:
             sql = f.read()
+        live = "SELECT count(*) FROM pg_stat_activity WHERE usename = 'crawler_writer'"
+        self.ask(self.pg, "SELECT 1::text")
+        self.assertNotEqual(self.admin(live), "0")
         try:
             self.admin(sql)
+            for _ in range(50):                                # 끊기 신호는 비동기다
+                if self.admin(live) == "0":
+                    break
+                time.sleep(0.1)
+            self.assertEqual(self.admin(live), "0")
+            self.assertEqual(self.admin(
+                "SELECT count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' "
+                "AND has_table_privilege('crawler_writer', oid, 'SELECT,INSERT,UPDATE,DELETE')"), "0")
+            self.assertEqual(self.admin("SELECT has_function_privilege('crawler_writer', 'news_diag_record_run(jsonb,jsonb)', 'EXECUTE')"), "f")
             with self.assertRaises(httpx.ConnectError):
                 self.role_client().table("keyword_cache").select("source").execute()
         finally:
@@ -502,12 +583,44 @@ class TestParity(unittest.TestCase):
                 self.ask(PgClient(f"postgresql://crawler_writer:x@127.0.0.1:{s.getsockname()[1]}/postgres"), "SELECT 1::text")
             self.assertLess(time.monotonic() - t, 5)
 
+    def test_silence_right_after_login_is_cut(self):
+        with socket.socket() as s:                             # 로그인까지만 이어 주고 그 뒤 요청은 삼키는 풀러
+            s.bind(("127.0.0.1", 0))
+            s.listen(1)
+
+            def relay():
+                a, _ = s.accept()
+                b = socket.create_connection(("127.0.0.1", self.port))
+
+                def back():
+                    while d := b.recv(65536):
+                        a.sendall(d)
+                threading.Thread(target=back, daemon=True).start()
+                with a, b:
+                    while d := a.recv(65536):
+                        if not d.startswith((b"Q", b"P")):     # 요청(Query·Parse)만 삼킨다
+                            b.sendall(d)
+                    b.shutdown(socket.SHUT_RDWR)
+            threading.Thread(target=relay, daemon=True).start()
+            c = PgClient(f"postgresql://crawler_writer:{ROLE_PW}@127.0.0.1:{s.getsockname()[1]}/postgres?sslmode=disable&gssencmode=disable")
+            t = time.monotonic()
+            with patch.object(pg_client, "CONNECT_TIMEOUT_SECONDS", 2), self.assertRaises(httpx.ReadTimeout):
+                self.ask(c, "SELECT 1::text")
+            self.assertLess(time.monotonic() - t, 5)
+            self.assertIsNone(c._conn)
+
+    def test_read_after_an_idle_drop_succeeds(self):
+        c = self.own()
+        c.table("keyword_cache").upsert({"source": "nate", "keywords": []}, on_conflict="source", **MIN).execute()
+        self.admin(f"SELECT pg_terminate_backend({self.ask(c, 'SELECT pg_backend_pid()::text')})")
+        self.assertEqual(c.table("keyword_cache").select("source").execute().data, [{"source": "nate"}])
+
     def test_dropped_connection_recovers_within_one_save(self):
         c = self.own()
         dbs.ledger.reset()
         with patch.object(dbs, "get_client", return_value=c), patch.object(dbs.time, "sleep"):
             self.assertTrue(dbs.upsert_keywords("nate", [{"keyword": "a", "url": "u"}]))
-            self.admin("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'crawler_writer'")
+            self.admin(f"SELECT pg_terminate_backend({self.ask(c, 'SELECT pg_backend_pid()::text')})")
             self.assertTrue(dbs.upsert_keywords("nate", [{"keyword": "b", "url": "u"}]))
         self.assertEqual(self.admin("SELECT keywords -> 0 ->> 'keyword' FROM keyword_cache"), "b")
 

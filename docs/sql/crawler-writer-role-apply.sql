@@ -45,17 +45,35 @@ CREATE POLICY crawler_insert ON public.news_issue_cache FOR INSERT TO crawler_wr
 CREATE POLICY crawler_update ON public.news_issue_cache FOR UPDATE TO crawler_writer USING (true) WITH CHECK (true);
 CREATE POLICY crawler_select ON public.trend_block_keywords FOR SELECT TO crawler_writer USING (true);
 
+-- 사후 검사: 허용한 것 말고는 아무것도 닿지 않아야 한다(누구에게나 열린 PUBLIC 권한 포함). 하나라도 있으면 전체를 되돌린다.
+-- SECURITY DEFINER 함수는 소유자 권한으로 돌아 표 권한과 RLS 를 건너뛴다. 직접 접속에서는 auth.uid() 도 꾸밀 수 있다.
 DO $post$
+DECLARE bad text;
 BEGIN
-  IF has_table_privilege('crawler_writer', 'public.community_posts', 'DELETE,TRUNCATE')
-     OR has_table_privilege('crawler_writer', 'public.keyword_cache', 'DELETE,TRUNCATE')
-     OR has_table_privilege('crawler_writer', 'public.news_issue_cache', 'DELETE,TRUNCATE')
-     OR has_table_privilege('crawler_writer', 'public.trend_block_keywords', 'INSERT,UPDATE,DELETE,TRUNCATE')
-     OR (to_regclass('public.user_data') IS NOT NULL
-         AND has_table_privilege('crawler_writer', 'public.user_data', 'SELECT,INSERT,UPDATE,DELETE'))
-     OR EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles r ON r.oid = m.member
-                 WHERE r.rolname = 'crawler_writer') THEN
-    RAISE EXCEPTION 'STOP: 권한이 예상보다 넓다 — 전체를 되돌린다';
+  SELECT string_agg(x, ', ') INTO bad FROM (
+    SELECT c.oid::regclass::text AS x
+      FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      LEFT JOIN (VALUES ('public.community_posts'::regclass, 'DELETE,TRUNCATE,REFERENCES,TRIGGER'),
+                        ('public.keyword_cache'::regclass, 'DELETE,TRUNCATE,REFERENCES,TRIGGER'),
+                        ('public.news_issue_cache'::regclass, 'DELETE,TRUNCATE,REFERENCES,TRIGGER'),
+                        ('public.trend_block_keywords'::regclass, 'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')) a(t, denied) ON a.t = c.oid
+     WHERE c.relkind IN ('r', 'v', 'm', 'p', 'f') AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+       AND has_schema_privilege('crawler_writer', n.oid, 'USAGE')
+       AND (has_table_privilege('crawler_writer', c.oid, coalesce(a.denied, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'))
+            OR (a.t IS NULL AND has_any_column_privilege('crawler_writer', c.oid, 'SELECT,INSERT,UPDATE')))
+    UNION ALL
+    SELECT p.oid::regprocedure::text
+      FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+     WHERE p.prosecdef AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+       AND has_schema_privilege('crawler_writer', n.oid, 'USAGE') AND has_function_privilege('crawler_writer', p.oid, 'EXECUTE')
+       AND p.oid <> 'public.news_diag_record_run(jsonb,jsonb)'::regprocedure
+    UNION ALL
+    SELECT 'role ' || m.roleid::regrole::text FROM pg_catalog.pg_auth_members m WHERE m.member = 'crawler_writer'::regrole
+    UNION ALL
+    SELECT 'CREATE on schema public' WHERE has_schema_privilege('crawler_writer', 'public', 'CREATE')
+  ) q;
+  IF bad IS NOT NULL THEN
+    RAISE EXCEPTION 'STOP: 권한이 예상보다 넓다 — 전체를 되돌린다: %', bad;
   END IF;
 END $post$;
 SELECT 'CRAWLER_WRITER_ROLE_CREATED_NOLOGIN' AS result;
