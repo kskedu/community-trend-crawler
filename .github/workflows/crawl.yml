@@ -36,6 +36,15 @@ jobs:
         # 간접 의존성까지 운영 검증 버전으로 고정(constraints.txt · 2026-12-22). 갱신은 CLAUDE.md 절차로.
         run: pip install -r requirements.txt -c constraints.txt
 
+      - name: Install DB role driver
+        # 전용 DB 역할이 켜져 있을 때만 설치한다. 비밀값은 넘기지 않고 있는지 여부만 넘긴다(docs/crawler-db-role.md)
+        env:
+          DB_ROLE_ON: ${{ secrets.CRAWLER_DATABASE_URL != '' }}
+        run: |
+          if [ "$DB_ROLE_ON" = "true" ]; then
+            pip install --no-deps --only-binary :all: --require-hashes -r requirements-pg.txt
+          fi
+
       # 실행 모드 결정: workflow_dispatch 단독 진입점(정기=cron-job.org, 비상=수동).
       # inputs.mode 를 그대로 쓰되, cron-job.org 가 mode 를 생략(body={"ref":"main"})하면
       # 빈 값이 되므로 full 로 정규화한다 — main.py 는 빈 모드를 Unknown 으로 즉시 실패시키기

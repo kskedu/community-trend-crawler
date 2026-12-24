@@ -42,6 +42,15 @@ jobs:
         # 간접 의존성까지 운영 검증 버전으로 고정(constraints.txt · 2026-12-22). 갱신은 CLAUDE.md 절차로.
         run: pip install -r requirements.txt -c constraints.txt
 
+      - name: Install DB role driver
+        # 전용 DB 역할이 켜져 있을 때만 설치한다. 비밀값은 넘기지 않고 있는지 여부만 넘긴다(docs/crawler-db-role.md)
+        env:
+          DB_ROLE_ON: ${{ secrets.CRAWLER_DATABASE_URL != '' }}
+        run: |
+          if [ "$DB_ROLE_ON" = "true" ]; then
+            pip install --no-deps --only-binary :all: --require-hashes -r requirements-pg.txt
+          fi
+
       - name: Run Naver press popular collector
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}

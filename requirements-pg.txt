@@ -1,0 +1,8 @@
+# 전용 DB 역할용 접속 드라이버. CRAWLER_DATABASE_URL 비밀이 있는 운영 실행에서만 설치한다(꺼져 있으면 설치하지 않는다).
+# 설치: pip install --no-deps --only-binary :all: --require-hashes -r requirements-pg.txt
+# 해시는 운영 runner(Linux x86_64 · Python 3.11)와 로컬 시험(macOS arm64) 파일만 — 다른 파일이 오면 설치가 거부된다.
+psycopg==3.3.10 \
+    --hash=sha256:a0c6910e905c0bf28ece8a5c6374ecacdb21c32938dc376090add4b59b433440
+psycopg-binary==3.3.10 \
+    --hash=sha256:5fdac5a2f25f9d9909a3056ef0e9c8fe42b6d56f718845cda225de2c1a9c4121 \
+    --hash=sha256:2895ad3a86f41b250b0db3e027e94778d7024fa4e43f8df377e7e8365504de1f

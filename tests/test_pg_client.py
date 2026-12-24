@@ -270,6 +270,30 @@ class TestConfig(unittest.TestCase):
             self.assertEqual(have, [step])
 
 
+    def test_driver_is_installed_only_when_the_role_is_on(self):
+        import yaml
+        with open(os.path.join(ROOT, "requirements.txt"), encoding="utf-8") as f, \
+                open(os.path.join(ROOT, "constraints.txt"), encoding="utf-8") as g:
+            self.assertNotIn("psycopg", f.read() + g.read())
+        for name in ("crawl.yml", "naver-press-popular.yml"):
+            with open(os.path.join(ROOT, ".github", "workflows", name), encoding="utf-8") as f:
+                steps = [s for j in yaml.safe_load(f)["jobs"].values() for s in j["steps"]]
+            step, = [s for s in steps if "requirements-pg.txt" in s.get("run", "")]
+            self.assertEqual(step["env"], {"DB_ROLE_ON": "${{ secrets.CRAWLER_DATABASE_URL != '' }}"})   # 비밀값은 넘기지 않는다
+            for on, want in (("true", "--no-deps --only-binary :all: --require-hashes -r requirements-pg.txt"), ("false", ""), ("", "")):
+                r = subprocess.run(["bash", "-e", "-c", 'pip() { echo "$*"; }\n' + step["run"]], env={"PATH": os.environ["PATH"], "DB_ROLE_ON": on},
+                                   capture_output=True, text=True, check=True)
+                self.assertEqual(r.stdout.strip(), f"install {want}".strip() if want else "", (name, on))
+
+    def test_off_mode_works_without_the_driver(self):
+        code = ("import sys; sys.modules['psycopg'] = None; import main, news_naver_press.__main__, db.supabase as d; "
+                "d.CRAWLER_DATABASE_URL = ''; d.create_client = lambda *a, **k: 'service'; "
+                "assert d.get_client() == 'service' and 'db.pg_client' not in sys.modules")
+        env = {k: v for k, v in os.environ.items() if k != "CRAWLER_DATABASE_URL"}
+        r = subprocess.run([sys.executable, "-B", "-c", code], cwd=ROOT, env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-500:])
+
+
 def _tool(name):
     for d in ("/opt/homebrew/opt/postgresql@17/bin", "/usr/lib/postgresql/17/bin"):
         if os.path.exists(os.path.join(d, name)):
