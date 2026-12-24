@@ -3,6 +3,8 @@ import os
 # Supabase
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "https://xyunhewepaxdrnajrttv.supabase.co")
 SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "")
+# 크롤러 전용 DB 역할 연결 주소(기본 없음 = 지금처럼 SUPABASE_KEY 사용). 비밀번호가 들어 있으므로 로그에 남기지 않는다.
+CRAWLER_DATABASE_URL = os.environ.get("CRAWLER_DATABASE_URL", "").strip()
 
 # 크롤러 공통 설정
 REQUEST_DELAY = 2.0       # 요청 간격 (초)
