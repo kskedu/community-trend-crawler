@@ -153,6 +153,8 @@ POST_REFRESH_SECONDS = 110 * 60
 # 비교 대상: 화면·순위에 쓰는 값. created_at 은 스크래퍼가 매번 now() 로 채워 비교에서 뺀다.
 #   content 는 조회 egress 를 줄이려 비교하지 않는다(본문만 바뀐 글은 위 갱신 주기에 반영).
 _POST_COMPARE_FIELDS = ("title", "source_site", "image_url", "upvotes", "comments", "views", "score")
+# 저장 최소화 M(기본 꺼짐)에서 바로 쓰는 변경: 글의 정체성·메타. 수치·점수만 바뀐 행은 갱신 주기까지 미룬다.
+_POST_META_FIELDS = ("title", "source_site", "image_url")
 # in.() 필터에 URL 을 넣으므로 요청 길이를 고려해 나눠 읽는다.
 _POST_LOOKUP_CHUNK = 50
 
@@ -379,11 +381,38 @@ def _dump_sim_input(rows: List[dict], existing: Dict[str, dict], now: datetime, 
         logger.warning("시뮬레이션 입력 기록 생략: %s", type(e).__name__)
 
 
-def _select_rows_to_write(client, rows: List[dict], now: datetime, posted: Optional[Dict[str, str]] = None) -> List[dict]:
+def needs_rewrite(new: dict, old: dict, now: datetime, fields=_POST_COMPARE_FIELDS) -> bool:
+    """기존 행을 다시 쓰는가(지금 저장 정책): 비교 값이 바뀌었거나 마지막 저장 뒤 갱신 주기가 지났다.
+
+    공개 캐시 게시기도 이 함수를 쓴다 — 저장 최소화 M 에서 「지금 정책이었다면 DB 에 있을 행」 을 같은 규칙으로 만든다.
+    """
+    if any(not _same_value(f, new.get(f), old.get(f)) for f in fields):
+        return True
+    seen = _parse_ts(old.get("collected_at"))
+    return seen is None or (now - seen).total_seconds() >= POST_REFRESH_SECONDS
+
+
+class MinimalSave:
+    """저장 최소화 M(기본 꺼짐)의 한 실행 기록. main.run 이 스위치가 유효할 때만 만들어 upsert_posts 에 넘긴다.
+
+    rows: 이번에 본 글 전부의 저장 형식 행(게시기가 공개 결과에 최신 수치로 겹쳐 쓴다).
+    deferred: 지금 정책이면 썼을 행 중 M 이 미룬 행(수치·점수만 바뀐 글). 게시가 온전히 끝나지 않으면
+      flush_deferred 로 그 실행 안에서 저장해 DB 가 뒤처지지 않게 한다.
+    """
+
+    def __init__(self):
+        self.rows: List[dict] = []
+        self.deferred: List[dict] = []
+
+
+def _select_rows_to_write(client, rows: List[dict], now: datetime, posted: Optional[Dict[str, str]] = None,
+                          minimal: Optional[MinimalSave] = None) -> List[dict]:
     """신규·내용 변경·갱신 주기 도달 행만 남긴다. 조회 실패면 전부(기존 동작 — 저장 누락보다 재기록이 안전).
 
     남는 행이 0 이면 점수 1위 1행은 반드시 쓴다 — healthcheck 가 최신 collected_at 으로 수집 정지를 판정하므로
     (수집 신호) 「수집은 됐는데 바뀐 글이 없는」 실행이 정지로 보이지 않게 한다.
+    minimal(M)이 있으면 수치·점수만 바뀐 행은 쓰지 않고 minimal.deferred 에 남긴다. 신규·제목·이미지·사이트 변경과
+    갱신 주기(110분) 도달 행·수집 신호 1행은 그대로 쓴다.
     """
     if not rows or ledger.db_unavailable:
         return rows
@@ -398,18 +427,36 @@ def _select_rows_to_write(client, rows: List[dict], now: datetime, posted: Optio
         if old is None:
             selected.append(r)
             continue
-        if any(not _same_value(f, r.get(f), old.get(f)) for f in _POST_COMPARE_FIELDS):
-            selected.append(r)
+        if not needs_rewrite(r, old, now):
             continue
-        seen = _parse_ts(old.get("collected_at"))
-        if seen is None or (now - seen).total_seconds() >= POST_REFRESH_SECONDS:
-            selected.append(r)
+        if minimal is not None and not needs_rewrite(r, old, now, _POST_META_FIELDS):
+            minimal.deferred.append(r)
+            continue
+        selected.append(r)
     if not selected:
         selected = [max(rows, key=lambda r: float(r.get("score") or 0))]
     return selected
 
 
-def upsert_posts(posts: List[Post]) -> Optional[int]:
+def _write_posts(client, rows: List[dict], source: str):
+    return _guarded_write(
+        "community_posts", source,
+        lambda: client.table("community_posts").upsert(
+            rows, on_conflict="source_url", count=CountMethod.exact, **_WRITE_OPTS).execute(),
+    )
+
+
+def flush_deferred(minimal: MinimalSave) -> bool:
+    """M 이 미룬 행을 저장한다(게시가 온전히 끝나지 않은 실행 = 지금 정책으로 되돌아가기). 실패하면 False(필수 저장 실패)."""
+    if not minimal.deferred:
+        return True
+    ok, _ = _write_posts(get_client(), minimal.deferred, "posts_deferred")
+    if ok:
+        logger.info(f"게시글 저장 최소화(M): 미룬 {len(minimal.deferred)}건 저장(지금 정책으로 되돌림)")
+    return ok
+
+
+def upsert_posts(posts: List[Post], minimal: Optional[MinimalSave] = None) -> Optional[int]:
     """posts 테이블에 upsert. 성공 건수 반환, 저장 실패면 None.
 
     0 과 None 은 다른 상태다. 빈 입력·정상 응답의 빈 data 는 0(정상), API 호출이
@@ -442,14 +489,14 @@ def upsert_posts(posts: List[Post]) -> Optional[int]:
     _log_decay_shadow(posts, now)
     total = len(rows)
     posted = {p.source_url: p.posted_at.isoformat() for p in posts if getattr(p, "posted_at", None)}
-    rows = _select_rows_to_write(client, rows, now, posted)
+    if minimal is not None:
+        minimal.rows = rows
+    rows = _select_rows_to_write(client, rows, now, posted, minimal)
+    if minimal is not None:
+        logger.info(f"게시글 저장 최소화(M): 저장 {len(rows)}건 · 미룸 {len(minimal.deferred)}건(게시가 끝나지 않으면 저장)")
     logger.info(f"게시글 저장 대상: {len(rows)}/{total}건 (변경·신규·갱신 주기 도달분)")
 
-    ok, res = _guarded_write(
-        "community_posts", "posts",
-        lambda: client.table("community_posts").upsert(
-            rows, on_conflict="source_url", count=CountMethod.exact, **_WRITE_OPTS).execute(),
-    )
+    ok, res = _write_posts(client, rows, "posts")
     if not ok:
         return None
     # 서버 count(Content-Range) 우선 — 없으면 응답 행 수(구 응답 형식 호환), 둘 다 없으면 0(정상 응답·실패 아님).

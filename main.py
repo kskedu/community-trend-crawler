@@ -18,6 +18,7 @@ from db.supabase import (
     upsert_posts, upsert_keywords, upsert_news_issues, fetch_news_issues,
     fetch_keyword_updated_at, get_client,
     record_news_diagnostics, ledger as save_ledger, classify_db_error,
+    MinimalSave, flush_deferred,
 )
 from news.movement import apply_movement
 from news.thumbnail import enrich_issue_thumbnails
@@ -197,7 +198,15 @@ def run(source_status=None, site_error=None):
 
     # DB 저장 — None 은 저장 실패(0건 정상과 구분). 후속 키워드·뉴스는 그대로 진행하고,
     # 실패 여부만 반환해 프로세스 종료 코드에 반영한다(장애를 success 로 숨기지 않기 위함).
-    saved = upsert_posts(all_posts)
+    # 저장 최소화 M(기본 꺼짐 COMMUNITY_SAVE_MINIMAL=1) — 공개 캐시 게시기가 이어 쓸 준비가 된 실행에서만. 아니면 지금 정책.
+    minimal = None
+    if public_cache.save_minimal_requested():
+        reason = public_cache.save_minimal_blocker()
+        if reason:
+            logger.warning(f"게시글 저장 최소화(M) 사용 안 함 — 지금 저장 정책으로 저장: {reason}")
+        else:
+            minimal = MinimalSave()
+    saved = upsert_posts(all_posts, minimal=minimal) if minimal else upsert_posts(all_posts)
     post_save_failed = saved is None
     if post_save_failed:
         logger.error(f"커뮤니티 게시물 저장 실패(또는 결과 미확인): {len(all_posts)}건 — 후속 작업 후 exit 1")
@@ -206,7 +215,13 @@ def run(source_status=None, site_error=None):
 
     # 공개 결과 캐시(S3 1단계 · 기본 꺼짐 PUBLIC_CACHE_ENABLED=1) — 저장이 성공한 실행만. 실패해도 실행 결과 불변(내부 격리).
     if not post_save_failed:
-        public_cache.run_publish(get_client, is_noise, rules_rev=rules_rev)
+        if minimal is None:
+            public_cache.run_publish(get_client, is_noise, rules_rev=rules_rev)
+        elif public_cache.run_publish(get_client, is_noise, rules_rev=rules_rev, overlay=minimal.rows) != "published":
+            # 새 글의 id 는 DB 가 만들므로 저장이 게시보다 먼저다 → 게시·상태 저장이 온전하지 않으면 미룬 행을 지금 저장한다.
+            if not flush_deferred(minimal):
+                post_save_failed = True
+                logger.error("커뮤니티 게시물 저장 실패(M 이 미룬 행) — 후속 작업 후 exit 1")
 
     # 검색엔진 키워드 수집(포털·서비스별 keyword_cache 갱신)
     _collect_keyword_caches(source_status)
