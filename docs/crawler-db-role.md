@@ -19,10 +19,14 @@
 - 원격 연결은 암호화(`sslmode=require` 이상)가 아니면 거부한다. 서버 인증서까지 확인하려면 주소에 `sslmode=verify-full&sslrootcert=<인증서 파일>` 을 쓴다.
 - 요청 1건 제한 30초, 응답이 없으면 35초에 연결을 끊는다.
 
-## merge 전에 남은 일
-1. `psycopg[binary]` 를 `requirements.txt`·`constraints.txt` 에 추가(CLAUDE.md 「의존성 고정·갱신」 절차 · 3.11 새 venv).
-2. 실제 드라이버로 연결·시간 초과·재연결 시험. 지금 시험은 같은 SQL 을 `psql` 로 실행한 것이라 드라이버 동작은 확인하지 않았다.
-3. `python -m ops.preflight --tests`.
+## 드라이버(psycopg 3.3.11 · 2026-12-24 확인)
+- 배포처 PyPI. 내려받은 파일의 SHA-256 이 PyPI 공개값과 같다: `psycopg` `df7bcaea…c94e` · `psycopg-binary` macOS arm64 `b6d1745b…0242` · Linux x86_64(운영 runner 용) `bb026a3d…30cb`.
+- `psycopg` 의 파이썬 파일 85개는 공식 저장소의 서명된 태그 `3.3.11` 과 모두 같다. `psycopg-binary` 의 소스 파일 4개는 2개가 같고 2개는 패키지 이름만 다르다. 컴파일된 파일(.so)은 소스와 대조할 수 없다.
+- 알려진 취약점: PyPI·OSV 모두 0건. 다만 2026-12-23 에 나온 버전이고 배포 출처 증명(attestation)은 없다.
+- 라이선스 LGPL-3.0(크롤러는 내부 실행용이라 배포하지 않는다). Python 3.10 이상 — 운영 3.11 에서 불러오기·접속 확인.
+
+## 켜기 전에 남은 일
+- Supabase Session pooler 로그인 확인. 운영 계정이 있어야 해서 아래 켜는 순서 4번에서 처음 확인한다.
 
 ## 켜는 순서(Owner)
 1. `docs/sql/crawler-writer-role-apply.sql` 을 운영에서 실행한다. 역할은 로그인할 수 없는 상태로 만들어진다.
@@ -41,4 +45,7 @@
 - **유출 의심**: `docs/sql/crawler-writer-role-revoke.sql` 을 실행한다. 권한 회수 → 새 로그인 차단 → 열린 연결 끊기 순서다.
 
 ## 시험
-`tests/test_pg_client.py` — 가짜 연결 시험과, 로컬 PostgreSQL 17·PostgREST 가 있을 때 도는 비교 시험(같은 요청의 응답·저장 결과가 지금 방식과 같은지, 삭제·회원 표 접근이 거부되는지).
+`tests/test_pg_client.py`
+- 가짜 연결 시험.
+- 로컬 PostgreSQL 17·PostgREST 가 있을 때 도는 비교 시험: 같은 요청의 응답·저장 결과가 지금 방식과 같은지, 삭제·회원 표 접근이 거부되는지. 실제 `psycopg` 로 접속한다.
+- 실제 드라이버 시험: 비밀번호 로그인(SCRAM)·틀린 비밀번호·암호화와 서버 인증서 확인·DB 시간 초과·DB 무응답 끊기·답 없는 포트·끊긴 연결의 재접속·연결 수 초과.

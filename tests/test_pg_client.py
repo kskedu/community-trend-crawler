@@ -2,13 +2,14 @@
 
 1) Unit: 가짜 연결 — 만들어지는 SQL·오류 분류·비밀 비노출·기본 꺼짐.
 2) Parity: 로컬 PostgreSQL + PostgREST 가 있을 때만 — 같은 요청을 지금 방식(supabase-py → PostgREST)과 전용 역할로
-   각각 보내 응답이 같은지, 전용 역할로 삭제·회원 표 접근이 거부되는지 본다. 드라이버 대신 psql 로 실행한다
-   (psycopg 연결 자체는 이 시험의 범위가 아니다).
+   각각 보내 응답이 같은지, 전용 역할로 삭제·회원 표 접근이 거부되는지 본다.
+3) Driver: 같은 임시 DB 에 psycopg 로 붙어 비밀번호 로그인(SCRAM)·암호화·시간 초과·재연결을 본다.
 """
 import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -30,11 +31,13 @@ from postgrest.types import CountMethod, ReturnMethod  # noqa: E402
 import db.supabase as dbs  # noqa: E402
 from db import pg_client  # noqa: E402
 from db.pg_client import PgClient  # noqa: E402
+from ops.scram_password import scram_verifier  # noqa: E402
 
 MIN = {"returning": ReturnMethod.minimal}
 SECRET = "pw-must-not-leak"
 REMOTE = f"postgresql://crawler_writer.ref:{SECRET}@pooler.example.invalid:5432/postgres"
 LOCAL = "postgresql://crawler_writer@127.0.0.1:1/x"
+ROLE_PW = "Synthetic0" * 4      # 임시 DB 전용
 
 
 class OperationalError(Exception):
@@ -270,15 +273,24 @@ class TestParity(unittest.TestCase):
         env = dict(os.environ, LC_ALL="C")
         subprocess.run([_tool("initdb"), "-D", data, "-U", "postgres", "--auth=trust", "-E", "UTF8", "--no-locale"],
                        check=True, capture_output=True, env=env)
+        with open(os.path.join(data, "pg_hba.conf"), "r+") as f:         # 전용 역할만 비밀번호(SCRAM)로 — 운영과 같다
+            rest = f.read()
+            f.seek(0)
+            f.write("host all crawler_writer 127.0.0.1/32 scram-sha-256\n" + rest)
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=localhost",
+                        "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", os.path.join(data, "server.key"), "-out", os.path.join(data, "server.crt")],
+                       check=True, capture_output=True)
+        os.chmod(os.path.join(data, "server.key"), 0o600)
+        cls.cert = os.path.join(data, "server.crt")
         cls.port = cls._free_port()
         subprocess.run([_tool("pg_ctl"), "-D", data, "-w", "-l", os.path.join(cls.tmp, "log"), "-o",
-                        f"-h 127.0.0.1 -p {cls.port} -k {cls.tmp} -c timezone=UTC -c fsync=off", "start"],
+                        f"-h 127.0.0.1 -p {cls.port} -k {cls.tmp} -c timezone=UTC -c fsync=off -c ssl=on", "start"],
                        check=True, capture_output=True, env=env)
         cls.addClassCleanup(subprocess.run, [_tool("pg_ctl"), "-D", data, "-m", "immediate", "stop"], capture_output=True)
         cls.admin(SCHEMA)
         with open(os.path.join(ROOT, "docs", "sql", "crawler-writer-role-apply.sql"), encoding="utf-8") as f:
             cls.admin(f.read())
-        cls.admin("ALTER ROLE crawler_writer LOGIN; ALTER ROLE crawler_writer SET timezone = 'Asia/Seoul'")  # 세션 시간대는 코드가 UTC 로 맞춘다
+        cls.admin(f"ALTER ROLE crawler_writer LOGIN PASSWORD '{scram_verifier(ROLE_PW)}'; ALTER ROLE crawler_writer SET timezone = 'Asia/Seoul'")  # 세션 시간대는 코드가 UTC 로 맞춘다
         http = cls._free_port()
         conf = os.path.join(cls.tmp, "p.conf")
         with open(conf, "w") as f:
@@ -296,7 +308,12 @@ class TestParity(unittest.TestCase):
                 time.sleep(0.1)
         cls.rest = SyncPostgrestClient(url)
         cls.addClassCleanup(cls.rest.aclose)
-        cls.pg = PgClient(f"postgresql://crawler_writer@127.0.0.1:{cls.port}/postgres", connect=lambda d: _Psql(cls.port))
+        cls.pg = cls.role_client()
+        cls.addClassCleanup(cls.pg.close)
+
+    @classmethod
+    def role_client(cls, pw=ROLE_PW, query="", timeout=30):
+        return PgClient(f"postgresql://crawler_writer:{pw}@127.0.0.1:{cls.port}/postgres{query}", timeout=timeout)
 
     @staticmethod
     def _free_port():
@@ -422,54 +439,85 @@ class TestParity(unittest.TestCase):
         try:
             self.admin(sql)
             with self.assertRaises(httpx.ConnectError):
-                PgClient(LOCAL, connect=lambda d: _Psql(self.port)).table("keyword_cache").select("source").execute()
+                self.role_client().table("keyword_cache").select("source").execute()
         finally:
-            self.admin("ALTER ROLE crawler_writer LOGIN; GRANT SELECT, INSERT, UPDATE ON community_posts, keyword_cache, news_issue_cache TO crawler_writer;"
+            self.pg.close()                                    # 회수 파일이 열린 연결을 끊었다
+            self.admin(f"ALTER ROLE crawler_writer LOGIN PASSWORD '{scram_verifier(ROLE_PW)}'; GRANT SELECT, INSERT, UPDATE ON community_posts, keyword_cache, news_issue_cache TO crawler_writer;"
                        "GRANT SELECT ON trend_block_keywords TO crawler_writer; GRANT EXECUTE ON FUNCTION news_diag_record_run(jsonb, jsonb) TO crawler_writer")
 
+    # ── 실제 드라이버(psycopg) ──────────────────────
+    def own(self, **kw):
+        c = self.role_client(**kw)
+        self.addCleanup(c.close)
+        return c
 
-class _Psql:
-    """psycopg 대신 psql 로 한 문장씩 실행한다. 값은 형식 없는 글자 리터럴로 넣는다(드라이버가 보내는 뜻과 같다)."""
+    @staticmethod
+    def ask(c, sql):
+        return c._run(sql, [], True)[0]
 
-    def __init__(self, port):
-        self.port, self.setup, self.rowcount = port, "", -1
+    def test_wrong_password_is_a_connection_error_without_the_secret(self):
+        bad = "Wrong" * 8
+        with self.assertRaises(httpx.ConnectError) as cm:
+            self.ask(self.own(pw=bad), "SELECT 1::text")
+        self.assertNotIn(bad, repr(cm.exception) + str(cm.exception.__context__) + str(cm.exception.__cause__))
 
-    cursor = _Conn.cursor
-    __enter__ = _Conn.__enter__
-    __exit__ = _Conn.__exit__
+    def test_encrypted_connection_and_certificate_check(self):
+        q = "SELECT ssl::text FROM pg_stat_ssl WHERE pid = pg_backend_pid()"
+        self.assertEqual(self.ask(self.own(query="?sslmode=require"), q), "true")
+        self.assertEqual(self.ask(self.own(query=f"?sslmode=verify-full&sslrootcert={self.cert}"), q), "true")
+        other = os.path.join(self.tmp, "other.crt")
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=other",
+                        "-keyout", os.path.join(self.tmp, "other.key"), "-out", other], check=True, capture_output=True)
+        with self.assertRaises(httpx.ConnectError):
+            self.ask(self.own(query=f"?sslmode=verify-full&sslrootcert={other}"), q)
 
-    def fileno(self):
-        raise OSError
+    def test_statement_timeout_keeps_the_connection(self):
+        c = self.own(timeout=0.3)
+        pid = self.ask(c, "SELECT pg_backend_pid()::text")
+        t = time.monotonic()
+        with self.assertRaises(httpx.ReadTimeout):
+            self.ask(c, "SELECT pg_sleep(5)::text")
+        self.assertLess(time.monotonic() - t, 2)
+        self.assertEqual(self.ask(c, "SELECT pg_backend_pid()::text"), pid)
 
-    def close(self):
-        pass
+    def test_frozen_server_is_cut_and_next_request_reconnects(self):
+        c = self.own(timeout=0.3)                              # 실제 제한은 0.3 + 5초
+        pid = int(self.ask(c, "SELECT pg_backend_pid()::text"))
+        os.kill(pid, signal.SIGSTOP)                           # DB 가 답하지 않는 상태(이 시험이 띄운 임시 DB 의 프로세스)
+        try:
+            t = time.monotonic()
+            with self.assertRaises(httpx.ReadTimeout):
+                self.ask(c, "SELECT 1::text")
+            self.assertLess(time.monotonic() - t, 8)
+            self.assertNotEqual(self.ask(c, "SELECT pg_backend_pid()::text"), str(pid))
+        finally:
+            os.kill(pid, signal.SIGCONT)
 
-    def fetchone(self):
-        return (self.out,)
+    def test_silent_port_gives_up_at_the_connect_limit(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            s.listen(1)                                        # 받기만 하고 답하지 않는다
+            t = time.monotonic()
+            with patch.object(pg_client, "CONNECT_TIMEOUT_SECONDS", 2), self.assertRaises(httpx.ConnectError):
+                self.ask(PgClient(f"postgresql://crawler_writer:x@127.0.0.1:{s.getsockname()[1]}/postgres"), "SELECT 1::text")
+            self.assertLess(time.monotonic() - t, 5)
 
-    def execute(self, sql, params=None):
-        left = list(params or [])
+    def test_dropped_connection_recovers_within_one_save(self):
+        c = self.own()
+        dbs.ledger.reset()
+        with patch.object(dbs, "get_client", return_value=c), patch.object(dbs.time, "sleep"):
+            self.assertTrue(dbs.upsert_keywords("nate", [{"keyword": "a", "url": "u"}]))
+            self.admin("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'crawler_writer'")
+            self.assertTrue(dbs.upsert_keywords("nate", [{"keyword": "b", "url": "u"}]))
+        self.assertEqual(self.admin("SELECT keywords -> 0 ->> 'keyword' FROM keyword_cache"), "b")
 
-        def lit(_):
-            v = left.pop(0)
-            if "\x00" in v:                     # PostgreSQL 글자에는 NUL 이 없다 — 드라이버도 거부한다
-                raise ValueError("NUL")
-            return "E'" + v.replace("\\", "\\\\").replace("'", "\\'") + "'"
-        text = re.sub(r"%s", lit, sql)
-        r = subprocess.run([_tool("psql"), "-X", "-h", "127.0.0.1", "-p", str(self.port), "-U", "crawler_writer", "-d", "postgres",
-                            "-At", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=sqlstate"],
-                           input=self.setup + text + ";\n", text=True, capture_output=True)
-        if r.returncode:
-            m = re.search(r"ERROR:\s+(\w{5})", r.stderr)
-            if not m:
-                raise OperationalError("connect")
-            raise _err(m.group(1))
-        if "set_config" in sql:
-            self.setup = f"\\o /dev/null\n{text};\n\\o\n"
-            return
-        tag = re.search(r"^INSERT 0 (\d+)$", r.stdout, re.M)
-        self.rowcount = int(tag.group(1)) if tag else -1
-        self.out = r.stdout.rstrip("\n")
+    def test_too_many_connections_is_a_connection_error(self):
+        self.pg.close()
+        held = [self.own() for _ in range(3)]
+        for c in held:
+            self.ask(c, "SELECT 1::text")
+        with self.assertRaises(httpx.ConnectError):
+            self.ask(self.own(), "SELECT 1::text")
 
 
 if __name__ == "__main__":

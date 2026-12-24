@@ -30,7 +30,7 @@ full 실행은 로컬 3.12 시험을 통과한 f-string(식 안 백슬래시)이
 
 ### 의존성 고정·갱신 (2026-12-22)
 
-- 운영·로컬 모두 `pip install -r requirements.txt -c constraints.txt`. `constraints.txt` = 직접+간접 46개, 출처는 정상 운영 run 의 설치 목록(이력은 파일 머리말).
+- 운영·로컬 모두 `pip install -r requirements.txt -c constraints.txt`. `constraints.txt` = 직접+간접 48개, 출처는 정상 운영 run 의 설치 목록 + 이후 추가분(이력은 파일 머리말).
   고정 전에는 간접 의존성이 실행마다 그날 최신판이었다(12-22 확인: 3.12 로컬 soupsieve 2.9.1 ↔ 운영 4.1.6) — 코드 변경 없이 운영이 바뀔 수 있었다.
 - 갱신(보안 패치·필요한 업데이트만): 3.11 새 venv → `requirements.txt` 만 설치(또는 해당 패키지만 올림) → `pip freeze` 로 `constraints.txt` 갱신 →
   `python -m ops.preflight --tests` 통과 → 머리말 「변경 이력」 에 날짜·패키지·사유 → PR(MAIN GO) → merge 뒤 첫 운영 실행 결과 확인.
