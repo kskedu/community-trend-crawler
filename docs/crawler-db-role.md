@@ -26,8 +26,11 @@
 
 ## 켜는 순서(Owner)
 1. `docs/sql/crawler-writer-role-apply.sql` 을 운영에서 실행한다. 역할은 로그인할 수 없는 상태로 만들어진다.
-2. 비밀번호 관리자에서 비밀번호를 만들고, SQL 파일 끝의 `ALTER ROLE … LOGIN PASSWORD` 를 직접 실행한다.
-3. GitHub 저장소 비밀 `CRAWLER_DATABASE_URL` 에 연결 주소를 넣는다. Supabase 「Connect」 화면의 **Session pooler** 주소(포트 5432)에서 사용자를 `crawler_writer.<프로젝트 ref>` 로 바꾼 값이다. 비밀번호에 특수 문자가 있으면 URL 인코딩한다.
+2. 비밀번호를 정하고 로그인을 켠다. **비밀번호 원문을 SQL 에 쓰지 않는다** — 운영은 역할 변경문을 DB 로그에 남긴다(`log_statement=ddl`).
+   1. 비밀번호 관리자에서 영문·숫자 32자 이상을 만든다.
+   2. 이 저장소에서 `python -m ops.scram_password` 를 실행해 비밀번호를 입력한다(화면에 보이지 않고, 외부로 보내지 않는다).
+   3. 출력된 `ALTER ROLE crawler_writer LOGIN PASSWORD 'SCRAM-SHA-256$…'` 한 줄을 운영에서 실행한다.
+3. GitHub 저장소 비밀 `CRAWLER_DATABASE_URL` 에 연결 주소를 넣는다. Supabase 「Connect」 화면의 **Session pooler** 주소(포트 5432)에서 사용자를 `crawler_writer.<프로젝트 ref>` 로 바꾼 값이다. 비밀번호는 2번에서 만든 **원문**을 넣는다(영문·숫자만이라 따로 변환하지 않는다).
 4. crawl.yml 을 `news_top_only` 로 수동 실행 1회, 다음 정기 `full` 실행 1회를 확인한다.
 5. 1~2주 정상이면 `SUPABASE_KEY` 비밀을 공개 키로 바꾼다. healthcheck 와 알림 단계는 공개 읽기만 하므로 그대로 동작한다. 단, 이때부터 3번 비밀을 지우는 되돌리기는 쓸 수 없다.
 

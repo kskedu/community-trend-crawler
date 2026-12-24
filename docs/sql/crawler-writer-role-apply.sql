@@ -61,5 +61,7 @@ END $post$;
 SELECT 'CRAWLER_WRITER_ROLE_CREATED_NOLOGIN' AS result;
 COMMIT;
 
--- 마지막 단계(Owner 가 직접 · 비밀번호는 비밀번호 관리자에서 만들고 GitHub 비밀에만 저장한다 · 채팅·파일·로그에 남기지 않는다):
---   ALTER ROLE crawler_writer LOGIN PASSWORD '<Owner 가 만든 비밀번호>';
+-- 마지막 단계(Owner 가 직접). ⚠️ 비밀번호 원문을 SQL 에 쓰지 않는다 — 운영은 역할 변경문을 DB 로그에 남긴다(log_statement=ddl).
+--   ① 비밀번호 관리자에서 영문·숫자 32자 이상을 만든다.
+--   ② 이 저장소에서 `python -m ops.scram_password` 를 실행해 비밀번호를 입력하면 SCRAM 값이 든 한 줄이 나온다.
+--   ③ 그 줄을 실행한다:  ALTER ROLE crawler_writer LOGIN PASSWORD 'SCRAM-SHA-256$4096:…';
