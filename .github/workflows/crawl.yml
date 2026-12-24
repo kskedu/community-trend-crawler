@@ -60,6 +60,8 @@ jobs:
           CRAWL_SIM_DUMP_PATH: ${{ runner.temp }}/post-save-sim.json
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          # 비어 있으면 지금처럼 SUPABASE_KEY 로 저장한다(전용 DB 역할 · docs/crawler-db-role.md)
+          CRAWLER_DATABASE_URL: ${{ secrets.CRAWLER_DATABASE_URL }}
           NAVER_CLIENT_ID: ${{ secrets.NAVER_CLIENT_ID }}
           NAVER_CLIENT_SECRET: ${{ secrets.NAVER_CLIENT_SECRET }}
           GOOGLE_TRENDS_ENABLED: ${{ vars.GOOGLE_TRENDS_ENABLED || 'false' }}

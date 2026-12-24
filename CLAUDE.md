@@ -106,6 +106,10 @@ cron-job.org 설정은 코드로 검증 불가. 재활성화 전 **사용자가 
 - **선행조건**: StartHub `news_keyword_runs.skip_reason` CHECK 에 `STALE_WRITE_SKIPPED` 가 등록돼 있어야 한다(StartHub PR #73, migration `docs/migrations/supabase-news-diag-skip-reason-stale-*.sql`, 운영 적용·postcheck 통과 완료). 이 CHECK 없이 guard 가 이 값을 보내면 RPC INSERT 가 CHECK 위반으로 **진단 적재 전체가 조용히 실패**한다 — 그래서 migration 을 먼저 적용하고 crawler guard(`e7240e3`, PR #14) 를 나중에 merge하는 순서 게이트를 지켰다.
 - **한계**: 완전한 원자적 경합 해결이 아니다("실제 경합 축소"가 아니라 "이미 관측된 최신값보다 오래된 실행의 후행 write 차단"). 위 항목 3 참조.
 
+### 크롤러 전용 DB 역할 (2026-12-24 · 기본 꺼짐)
+`CRAWLER_DATABASE_URL` 이 있을 때만 서비스 키 대신 `crawler_writer`(표 4개·함수 1개 · 삭제 불가)로 직접 연결한다. 켜는 순서·되돌리기: [docs/crawler-db-role.md](docs/crawler-db-role.md).
+DB 호출을 새로 추가할 때는 `db/pg_client.py` 가 지원하는 모양인지, 역할 권한(`docs/sql/crawler-writer-role-apply.sql`)이 있는지 함께 확인한다 — 지원하지 않는 호출은 `NotImplementedError` 다.
+
 ## 구조
 
 ```

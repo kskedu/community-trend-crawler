@@ -46,4 +46,6 @@ jobs:
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          # 비어 있으면 지금처럼 SUPABASE_KEY 로 저장한다(전용 DB 역할 · docs/crawler-db-role.md)
+          CRAWLER_DATABASE_URL: ${{ secrets.CRAWLER_DATABASE_URL }}
         run: python -m news_naver_press
