@@ -9,14 +9,14 @@ import sys
 from datetime import datetime, timezone
 from urllib.parse import quote_plus
 from processor.dedup import dedup
-from processor.filter import filter_notices
+from processor.filter import filter_notices, is_noise, rules_rev
 from processor.scorer import score_all
 from scrapers.retry import error_kind
 import json
 
 from db.supabase import (
     upsert_posts, upsert_keywords, upsert_news_issues, fetch_news_issues,
-    fetch_keyword_updated_at,
+    fetch_keyword_updated_at, get_client,
     record_news_diagnostics, ledger as save_ledger, classify_db_error,
 )
 from news.movement import apply_movement
@@ -29,6 +29,7 @@ from news import diagnostics
 from news import google as google_adapter
 from news import ranker
 from news.builder import build_ranked_issues
+from publisher import public_cache
 
 logging.basicConfig(
     level=logging.INFO,
@@ -202,6 +203,10 @@ def run(source_status=None, site_error=None):
         logger.error(f"커뮤니티 게시물 저장 실패(또는 결과 미확인): {len(all_posts)}건 — 후속 작업 후 exit 1")
     else:
         logger.info(f"저장 완료: {saved}건")
+
+    # 공개 결과 캐시(S3 1단계 · 기본 꺼짐 PUBLIC_CACHE_ENABLED=1) — 저장이 성공한 실행만. 실패해도 실행 결과 불변(내부 격리).
+    if not post_save_failed:
+        public_cache.run_publish(get_client, is_noise, rules_rev=rules_rev)
 
     # 검색엔진 키워드 수집(포털·서비스별 keyword_cache 갱신)
     _collect_keyword_caches(source_status)
