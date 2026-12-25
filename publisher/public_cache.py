@@ -21,9 +21,12 @@
   차단이 풀린 글은 규칙이 바뀐 뒤 첫 실행에서 돌아온다(상태 파일에 규칙 지문을 남겨 다르면 7일 전체를 다시 읽는다).
 - **저장 정책에 기댄다(중요)**: 변경분 읽기는 「공개 필드(제목·사이트·이미지·추천·댓글·조회·점수)가 바뀐 글은 DB 에
   다시 쓰여 collected_at 이 갱신되고, 안 바뀐 글도 110분마다 다시 쓰인다」는 지금 저장 정책(`db/supabase.py`
-  `_POST_COMPARE_FIELDS`·`POST_REFRESH_SECONDS`)이 전제다. 저장 축소 M(신규·제목 변경만 저장)으로 바꾸면 수치·점수만 바뀐
-  글이 변경분에 들어오지 않아 캐시 수치가 낡는다 → M 은 이번 실행의 크롤러 메모리 결과를 겹쳐 쓰는 설계와 함께 바꾼다.
-  `tests/test_public_cache.py` `SaveContract` 가 이 결속을 지킨다(저장 비교 필드를 줄이면 실패).
+  `needs_rewrite`)이 전제다. `tests/test_public_cache.py` `SaveContract` 가 이 결속을 지킨다(저장 비교 필드를 줄이면 실패).
+- **저장 최소화 M(`COMMUNITY_SAVE_MINIMAL=1` · 기본 꺼짐)**: 수치·점수만 바뀐 글은 DB 에 바로 쓰지 않으므로, 이번에 본 글
+  (`overlay`)을 상태/DB 행 위에 겹쳐 쓴다. 이때 `needs_rewrite` 를 상태 행에 그대로 적용해 「지금 정책이었다면 DB 에
+  있을 행」 을 상태 파일에 이어 간다 → 게시 결과(수치·순서·collected_at)가 M 을 켜기 전과 같다. 상태 형식은 그대로이고
+  `m`(마지막 M 실행 시각)만 더한다. 상태가 DB 보다 새로울 수 있으므로 M 실행과 그 뒤 7일은 전체 읽기도 상태와 합친다.
+  게시·상태 저장이 온전하지 않으면 'published' 가 아닌 값을 돌려주고, 호출자가 미룬 행을 DB 에 저장한다.
 - **오래된 결과 금지**: 포인터 `max_age_s`(2시간)보다 오래된 결과는 클라이언트가 쓰지 않고 DB 경로로 간다.
   크롤러가 길게 멈춰도 오래된 목록을 「최신」처럼 보이지 않는다(지금 DB 직접 조회와 같은 의미).
 - 게시: 버전 경로에 파일을 모두 올리고 다시 내려받아 해시를 확인한 뒤, 직전 포인터를 prev.json 으로 복사하고
@@ -61,6 +64,7 @@ FULL_EVERY = _dt.timedelta(hours=24)
 STATE_GAP_MAX = _dt.timedelta(hours=6)
 READER_MAX_AGE_S = 2 * 3600
 STATE_VERSION = 1
+M_DB_LAG = _dt.timedelta(hours=2)  # M 에서 DB collected_at 이 뒤처지는 최대(갱신 주기 110분)보다 크게
 DEFAULT_PREFIX = "community/v1"
 SITE_ID_OK = frozenset("abcdefghijklmnopqrstuvwxyz0123456789_-")
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -327,9 +331,99 @@ def load_state(store, prefix: str) -> Optional[dict]:
         return None
 
 
+def save_minimal_requested(env=os.environ) -> bool:
+    return env.get("COMMUNITY_SAVE_MINIMAL") == "1"
+
+
+def save_minimal_blocker(env=os.environ, now: Optional[_dt.datetime] = None) -> Optional[str]:
+    """M 을 이번 실행에 쓸 수 없는 이유(로그용). 쓸 수 있으면 None. 저장 전에 부른다.
+
+    게시기가 켜져 있고, 저장소가 응답하고, 이어 갈 상태가 있고 최근(6시간 안)이어야 한다. 상태가 없으면 이번 실행은
+    지금 정책으로 저장·게시해 상태를 만들고 다음 실행부터 M 이 된다. 예외를 밖으로 내보내지 않는다.
+    """
+    if not enabled(env):
+        return "공개 캐시 게시기 꺼짐"
+    now = now or _dt.datetime.now(_dt.timezone.utc)
+    try:
+        st = load_state(store_from_env(env), env.get("PUBLIC_CACHE_PREFIX", DEFAULT_PREFIX))
+    except Exception as e:  # noqa: BLE001
+        return f"공개 캐시 저장소 설정 오류({type(e).__name__})"
+    if st is None:
+        return "이어 갈 게시 상태 없음(첫 실행·저장소 오류·깨진 상태)"
+    if now - _ts(st["as_of"]) >= STATE_GAP_MAX:
+        return "마지막 게시 상태가 오래됨"
+    return None
+
+
+def _pg_ts(v) -> Optional[str]:
+    """PostgREST 가 timestamptz 를 돌려주는 표기(UTC · 소수점 끝 0 없음). tz 없는 값은 DB 세션처럼 UTC 로 본다."""
+    d = _ts(v)
+    if d is None:
+        return None
+    s = d.astimezone(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f").rstrip("0").rstrip(".")
+    return s + "+00:00"
+
+
+def _merge_db_rows(state_rows: Iterable[dict], read: Iterable[dict], full: bool) -> Dict[str, dict]:
+    """상태가 DB 보다 새로울 수 있을 때(M)의 합치기. DB 행은 지금 정책이 그 시각에 썼을 행만 상태 행을 대신한다."""
+    from db.supabase import needs_rewrite
+    state = {r["id"]: r for r in state_rows if isinstance(r, dict) and _valid(r)}
+    pool = {} if full else dict(state)          # 전체 읽기에서는 DB 에서 지워진 글이 함께 빠진다
+    for r in read:
+        if not _valid(r):
+            continue
+        old, at = state.get(r["id"]), _ts(r["collected_at"])
+        if old is not None and (at < _ts(old["collected_at"]) or not needs_rewrite(r, old, at)):
+            pool[r["id"]] = old
+        else:
+            pool[r["id"]] = {k: r.get(k) for k in FIELDS}
+    return pool
+
+
+def _apply_overlay(pool: Dict[str, dict], overlay: List[dict], known: frozenset) -> int:
+    """이번에 본 글을 pool 에 겹쳐 쓴다(지금 정책이 썼을 행만 바꾼다). 반환: pool 에 없어 게시하지 못한 글 수.
+
+    known: DB 를 읽기 전 상태에 있던 id. 지금 정책은 쓸 행이 하나도 없으면 점수 1위 1행을 쓰므로(수집 신호) 그것도 따른다.
+    """
+    from db.supabase import needs_rewrite
+    by_url = {r["source_url"]: pid for pid, r in pool.items()}
+    missing, wrote, seen = 0, False, []
+
+    def put(pid, r):
+        score = float(r.get("score") or 0)
+        row = {k: r.get(k) for k in FIELDS}
+        row.update(id=pid, created_at=_pg_ts(r.get("created_at")), collected_at=_pg_ts(r["collected_at"]),
+                   score=int(score) if score.is_integer() else score)
+        pool[pid] = row
+
+    for r in overlay:
+        site = r.get("source_site")
+        if not isinstance(site, str) or not site or set(site) - SITE_ID_OK:
+            continue                            # 게시 대상이 아닌 형식(_valid 와 같은 기준)
+        pid = by_url.get(r["source_url"])
+        if pid is None:
+            missing += 1
+            wrote = True                        # 지금 정책이면 이 글을 썼을 것 → 수집 신호 행은 필요 없다
+            continue
+        seen.append((pid, r))
+        if pid not in known:
+            wrote = True
+        if needs_rewrite(r, pool[pid], _ts(r["collected_at"])):
+            put(pid, r)
+            wrote = True
+    if seen and not wrote:
+        put(*max(seen, key=lambda x: float(x[1].get("score") or 0)))
+    return missing
+
+
 def run_publish(get_client: Callable, is_blocked: Callable[[str], bool], now: Optional[_dt.datetime] = None,
-                env=os.environ, run_id: Optional[str] = None, rules_rev: Optional[Callable[[], str]] = None) -> str:
-    """크롤러 실행 끝에 부른다. 반환: 'disabled' | 'published' | 'failed'. 예외를 밖으로 내보내지 않는다."""
+                env=os.environ, run_id: Optional[str] = None, rules_rev: Optional[Callable[[], str]] = None,
+                overlay: Optional[List[dict]] = None) -> str:
+    """크롤러 실행 끝에 부른다. 반환: 'disabled' | 'published' | 'failed'. 예외를 밖으로 내보내지 않는다.
+
+    overlay(M 전용): 이번에 본 글 전부의 저장 형식 행. 이때만 'published_partial'(게시는 됐지만 상태를 못 남겼거나
+    일부 글을 겹쳐 쓰지 못함 → 호출자가 미룬 행을 저장해야 한다)을 돌려줄 수 있다.
+    """
     if not enabled(env):
         return "disabled"
     now = now or _dt.datetime.now(_dt.timezone.utc)
@@ -345,9 +439,21 @@ def run_publish(get_client: Callable, is_blocked: Callable[[str], bool], now: Op
         full = (st is None or st.get("rules") != rules
                 or now - _ts(st["full_at"]) >= FULL_EVERY or now - _ts(st["as_of"]) >= STATE_GAP_MAX)
         week = now - _dt.timedelta(days=7)
+        # M 실행과 그 뒤 7일은 상태 행이 DB 행보다 새로울 수 있다
+        m_at = now if overlay is not None else _ts((st or {}).get("m"))
+        merge = m_at is not None and now - m_at < _dt.timedelta(days=7)
+        since = week if full else _ts(st["as_of"]) - DELTA_MARGIN
+        if merge and full:
+            since -= M_DB_LAG                   # DB collected_at 이 늦어 7일 밖으로 보이는 글까지 읽는다
         pool: Dict[str, dict] = {} if full else {r["id"]: r for r in st["rows"] if isinstance(r, dict) and _valid(r)}
-        read = fetch_since(client, week if full else _ts(st["as_of"]) - DELTA_MARGIN)
-        for r in read:
+        read = fetch_since(client, since)
+        missing = 0
+        if merge:
+            known = frozenset(r["id"] for r in (st["rows"] if st else []) if isinstance(r, dict) and _valid(r))
+            pool = _merge_db_rows(st["rows"] if st else [], read, full)
+            if overlay is not None:
+                missing = _apply_overlay(pool, overlay, known)
+        for r in read if not merge else ():
             if not _valid(r):
                 continue
             if is_blocked(r.get("title") or ""):
@@ -361,14 +467,18 @@ def run_publish(get_client: Callable, is_blocked: Callable[[str], bool], now: Op
         ptr = publish(store, rid, files, now, rules, prefix)
         state = {"v": STATE_VERSION, "as_of": now.isoformat(), "full_at": now.isoformat() if full else st["full_at"],
                  "rules": rules, "rows": sorted(rows, key=lambda r: r["id"])}
+        if merge:
+            state["m"] = m_at.isoformat()
+        partial = missing > 0
         try:
             store.put(_state_key(prefix), _dumps(state), "private, no-store")
         except Exception as e:  # noqa: BLE001 — 다음 실행은 남아 있는 직전 상태 시각부터 다시 읽는다(없으면 전체)
             logger.warning(f"[public_cache] 상태 저장 실패(다음 실행은 직전 상태부터 다시 읽기): {type(e).__name__}")
+            partial = True
         total = sum(m["bytes"] for m in ptr["files"].values())
         logger.info(f"[public_cache] 게시 run={rid} read={'full' if full else 'delta'} rows_read={len(read)} "
                     f"rows={len(rows)} files={len(files)} bytes={total}")
-        return "published"
+        return "published_partial" if overlay is not None and partial else "published"
     except Exception as e:  # noqa: BLE001 — 크롤러 본 작업과 격리
         logger.warning(f"[public_cache] 게시 실패(마지막 정상 결과 유지): {type(e).__name__}")
         return "failed"

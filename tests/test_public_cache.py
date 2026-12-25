@@ -572,8 +572,8 @@ class Consistency(_DeltaBase):
 
 
 class SaveContract(unittest.TestCase):
-    """변경분 읽기의 전제 = 지금 저장 정책. 저장 축소(M)로 비교 필드를 줄이거나 갱신 주기를 늘리면 여기서 실패한다
-    (M 은 크롤러 메모리 결과를 겹쳐 쓰는 게시기 변경과 함께 해야 한다 · evidence PUBLISHER-3)."""
+    """변경분 읽기의 전제 = 지금 저장 정책. 비교 필드를 줄이거나 갱신 주기를 늘리면 여기서 실패한다
+    (저장 최소화 M 은 이 정책을 바꾸지 않고 스위치로만 얹는다 · tests/test_save_minimal.py)."""
 
     CRAWLER_FIELDS = set(pc.FIELDS) - {"id", "source_url", "created_at", "collected_at"}
 
