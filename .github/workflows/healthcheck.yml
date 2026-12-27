@@ -24,7 +24,8 @@ jobs:
         id: check
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          # 공개 읽기만 하므로 웹에 공개된 키(publishable)를 쓴다. 비밀값이 아니다(docs/crawler-db-role.md)
+          SUPABASE_KEY: sb_publishable_AKyKtFVSvheL8SKwdm6vGw_D9R91YM4
         run: |
           set -euo pipefail
           # 최신 저장 시각은 collected_at 으로 본다. upsert_posts() 가 매 upsert 에 UTC now 를

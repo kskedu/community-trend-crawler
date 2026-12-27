@@ -163,6 +163,16 @@ def _ago(minutes, fmt="z"):
     raise ValueError(fmt)
 
 
+class TestPublicReadKey(unittest.TestCase):
+    """점검·알림의 읽기 2건은 공개 키만 쓴다. 비밀 키를 다시 넣으면 예전 키를 끌 때 점검이 멈춘다."""
+
+    def test_reads_use_publishable_key(self):
+        with open(os.path.join(ROOT, ".github", "workflows", "crawl.yml"), encoding="utf-8") as f:
+            steps = {s["name"]: s for j in yaml.safe_load(f)["jobs"].values() for s in j["steps"] if "name" in s}
+        for step in (CHECK, steps["Alert on repeated DB save failure"]):
+            self.assertRegex(step["env"]["SUPABASE_KEY"], r"^sb_publishable_[A-Za-z0-9_-]+$")
+
+
 class _Base(unittest.TestCase):
     def setUp(self):
         self.sb = _Sandbox()
