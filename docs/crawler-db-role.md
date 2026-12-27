@@ -43,12 +43,13 @@
    3. 출력된 `ALTER ROLE crawler_writer LOGIN PASSWORD 'SCRAM-SHA-256$…'` 한 줄을 운영에서 실행한다.
 3. GitHub 저장소 비밀 `CRAWLER_DATABASE_URL` 에 연결 주소를 넣는다. Supabase 「Connect」 화면의 **Session pooler** 주소(포트 5432)에서 사용자를 `crawler_writer.<프로젝트 ref>` 로 바꾼 값이다. 비밀번호는 2번에서 만든 **원문**을 넣는다(영문·숫자만이라 따로 변환하지 않는다).
 4. crawl.yml 을 `news_top_only` 로 수동 실행 1회, 다음 정기 `full` 실행 1회를 확인한다.
-5. 1~2주 정상이면 `SUPABASE_KEY` 비밀을 공개 키로 바꾼다. healthcheck 와 알림 단계는 공개 읽기만 하므로 그대로 동작한다. 단, 이때부터 3번 비밀을 지우는 되돌리기는 쓸 수 없다.
+5. healthcheck 와 알림 단계는 웹에 공개된 키(publishable)로 읽는다. `SUPABASE_KEY` 비밀은 수집 단계에만 남아 있고, `CRAWLER_DATABASE_URL` 이 있으면 쓰이지 않는다(되돌리기용).
+6. 예전 서버 키를 끄면 아래 「기능 문제」 되돌리기는 쓸 수 없다. 그 뒤에는 `SUPABASE_KEY` 비밀도 지운다.
 
 함께 권장: `main` 보호(PR 필수·강제 push 금지)와 `production` Environment(배포 브랜치 main 만)로 비밀을 옮긴다. 둘 중 하나만 하면 효과가 없다.
 
 ## 되돌리기
-- **기능 문제**: GitHub 비밀 `CRAWLER_DATABASE_URL` 을 지운다. 다음 실행부터 서비스 키로 저장한다. 데이터 복구는 필요 없다.
+- **기능 문제**: GitHub 비밀 `CRAWLER_DATABASE_URL` 을 지운다. 다음 실행부터 서비스 키로 저장한다. 데이터 복구는 필요 없다. 예전 서버 키가 켜져 있는 동안만 된다.
 - **유출 의심**: `docs/sql/crawler-writer-role-revoke.sql` 을 실행한다. 권한 회수 → 새 로그인 차단 → 열린 연결 끊기 순서다. 다시 켜는 방법은 그 파일 끝에 있다.
 
 ## 시험

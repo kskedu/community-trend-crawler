@@ -109,7 +109,8 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          # 공개 읽기만 하므로 웹에 공개된 키(publishable)를 쓴다. 비밀값이 아니다(docs/crawler-db-role.md)
+          SUPABASE_KEY: sb_publishable_AKyKtFVSvheL8SKwdm6vGw_D9R91YM4
         run: python -m ops.crawl_alert
 
       # 사이트별 연속 실패 횟수(2026-12-22): 알림 단계가 쓴 파일을 같은 이름으로 2일 보관 — 다음 full 실행이 이어서 센다.
