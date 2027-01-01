@@ -16,6 +16,10 @@ SEARCH_URL = "https://www.daangn.com/kr/search/buy-sell/?q="
 HEADING = "인기 검색어"
 MAX_KEYWORDS = 10
 
+# 비활성(2026-12-31 Owner 결정): StartHub 검색엔진에서 당근을 뺐다(화면이 이 source 를 읽지 않는다).
+# 마지막 정상 저장은 2026-12-21 11:47(KST)이고, 그 뒤로는 제목·인기 검색어가 없는 2KB 응답만 온다. 접근 제한 우회는 하지 않는다.
+# 구현은 보존한다 — 재활성화는 공식 연동 경로가 생기고 StartHub 가 다시 넣기로 할 때만.
+
 # 같은 화면의 SSR 데이터: "strategyKeywords":{"keywords":[{"keyword":"…"},…],"type":"popular"…}
 _SSR_POPULAR = re.compile(
     r'"strategyKeywords":\{"keywords":(\[[^\]]*\]),"type":"popular"'
@@ -87,6 +91,7 @@ def parse_popular_keywords(html: str) -> List[Dict[str, str]]:
 
 class DaangnKeywordScraper(BaseKeywordScraper):
     source = "daangn"
+    active = False  # StartHub 에서 제외 — run() 루프에서 skipped(장애 알림 대상 아님)
 
     def scrape(self) -> List[Dict[str, str]]:
         html = self.fetch(URL, referer="https://www.daangn.com/")

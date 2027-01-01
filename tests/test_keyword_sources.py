@@ -3,6 +3,7 @@
 - 당근: 2026-12-14 실제 검색 화면을 줄인 fixture 에서 「인기 검색어」 10개를 화면 순서대로 읽는다.
   화면 섹션이 없으면 같은 화면 SSR 데이터로, 둘 다 없으면 예외(빈 목록 저장 금지).
 - 다나와·나무위키: 접근 차단으로 비활성(의도된 중단 — 수집·알림 대상 아님).
+- 당근: 2026-12-31 StartHub 에서 제외돼 비활성(파서 시험은 보존한 구현을 지킨다).
 - main: 수집 직전 마지막 저장 시각을 1회 읽어 활성 source 만 결과 파일에 남긴다.
 - crawl_alert: 실패 + 마지막 정상 저장 뒤 90~120분에 장애 1회, 저장 성공 + 직전 공백 90분 이상에 복구 1회.
 """
@@ -78,10 +79,11 @@ class TestDaangnParser(unittest.TestCase):
 
 
 class TestDisabledSources(unittest.TestCase):
-    def test_blocked_sources_inactive(self):
+    def test_dropped_sources_inactive(self):
+        self.assertEqual([k.source for k in main_module.KEYWORD_SCRAPERS if k.active], ["daum", "nate", "msn"])
         self.assertFalse(DanawaKeywordScraper.active)
         self.assertFalse(NamuwikiKeywordScraper.active)
-        self.assertTrue(DaangnKeywordScraper.active)
+        self.assertFalse(DaangnKeywordScraper.active)
 
     def test_registry_keeps_all_sources(self):
         self.assertEqual([k.source for k in main_module.KEYWORD_SCRAPERS],

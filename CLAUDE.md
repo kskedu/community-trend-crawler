@@ -160,7 +160,7 @@ community-trend-crawler/
 │   ├── base.py          # BaseKeywordScraper (active 플래그로 optional/degraded 소스 skip)
 │   ├── danawa.py        # 비활성(active=False) — 2026-11 Akamai 403 접근 차단
 │   ├── daum.py          # 다음 실시간 트렌드 Top 10
-│   ├── daangn.py        # 당근마켓 인기 검색어 Top 10 (검색 화면 「인기 검색어」 섹션 · SSR 데이터 대체)
+│   ├── daangn.py        # (비활성) 당근마켓 인기 검색어 Top 10 (검색 화면 「인기 검색어」 섹션 · SSR 데이터 대체)
 │   ├── nate.py          # 네이트 실시간 이슈 키워드 Top 10 (jsonLiveKeywordDataV1.js EUC-KR JSON 파싱)
 │   ├── msn.py           # MSN 최신 인기 검색어 Top 10 (api.msn.com trendingsearch 비공식 JSON 파싱)
 │   └── namuwiki.py      # 비활성(active=False) — namu.news 종료 · namu.wiki Cloudflare 차단(2026-12-14)
@@ -206,7 +206,7 @@ community-trend-crawler/
 | 다음 | daum | `/search?w=tot&q=ㄴㄴ` | `list_trend` 내 `data-keyword` 추출 |
 | 네이트 | nate | `/js/data/jsonLiveKeywordDataV1.js` | 네이트 메인 홈 `#olLiveIssueKeyword`는 5개씩 두 페이지로 로테이션 렌더링(정적 HTML엔 5개만 존재)돼 자체 JS(`nate_general_v20260202.js`)가 호출하는 이 비공식 JSON 엔드포인트를 직접 사용 — EUC-KR 인코딩, `[rank, title, flag, delta, 검색어]` 배열 10개. `item[4]`를 keyword로 사용 |
 | MSN | msn | `api.msn.com/news/feed/segments/trendingsearch` | msn.com/ko-kr은 완전 SPA(React)라 정적 HTML엔 위젯이 없음 — 실제 브라우저 네트워크 캡처로 찾은 비공식 API. `Referer: https://www.msn.com/` 헤더만 있으면 세션/쿠키 불필요. 응답의 `data` 필드가 JSON 문자열로 이중 인코딩돼 있어 한 번 더 `json.loads` 필요. `IsAds` 광고 항목 제외 후 `Score` 내림차순 Top 10. 키워드 클릭은 Bing 검색(`bing.com/search?mkt=ko-kr&q=`)으로 연결 — MSN 자체 검색창도 Bing으로 위임하는 것 확인 |
-| 당근마켓 | daangn | `/kr/search/buy-sell/` | 2026-09 무렵 `/kr/buy-sell/` 이 이 주소로 301 이동하며 예전 헤더 앵커(`gnb_popular_keyword`)가 사라져 12-14까지 계속 실패했다. 이제 `<h2>인기 검색어</h2>` 바로 뒤 링크 묶음(`/kr/search/buy-sell/?q=`)을 화면 순서대로 읽고, 없으면 같은 화면 SSR 데이터 `"strategyKeywords":{…,"type":"popular"}` 를 쓴다(둘 다 없으면 실패 — 빈 목록 저장 안 함). 지역 미지정(당근 기본 지역 · 예전과 같다). 저장 URL 은 `/kr/search/buy-sell/?q=` |
+| 당근마켓 | daangn | (비활성) `/kr/search/buy-sell/` | **2026-12-31 Owner 결정으로 StartHub 검색엔진에서 제외 → `active=False`**(마지막 정상 저장 12-21 11:47 KST · 그 뒤 제목·인기 검색어가 없는 2KB 응답만 옴 · 접근 제한 우회 금지 · 구현 보존). 이전 기록: 2026-09 무렵 `/kr/buy-sell/` 이 이 주소로 301 이동하며 예전 헤더 앵커(`gnb_popular_keyword`)가 사라져 12-14까지 계속 실패했다. 이제 `<h2>인기 검색어</h2>` 바로 뒤 링크 묶음(`/kr/search/buy-sell/?q=`)을 화면 순서대로 읽고, 없으면 같은 화면 SSR 데이터 `"strategyKeywords":{…,"type":"popular"}` 를 쓴다(둘 다 없으면 실패 — 빈 목록 저장 안 함). 지역 미지정(당근 기본 지역 · 예전과 같다). 저장 URL 은 `/kr/search/buy-sell/?q=` |
 | 나무위키 | namuwiki | (비활성) | `namu.news` 2026-06 서비스 종료(복구 시도 금지). 대안으로 `namu.wiki` 본사이트 우측 "실시간 검색어" 위젯을 검토했으나 raw HTML(SSR)에 미포함 — 클라이언트 JS 렌더링 전용이라 브라우저 크롤링 없이는 수집 불가. `keywords/namuwiki.py`의 `active=False`로 표시, `main.py` run()에서 skip 2026-12-14 재확인: namu.wiki 문서·`/sidebar.json` 모두 Cloudflare 「Attention Required」 403 → 우회 없이는 불가, 비활성 유지. **2026-12-15 재조사(Owner 승인 · 경로별 1회)**: 대문 실시간 검색어는 원본에서 제공 중(서비스 종료 아님). robots.txt 는 200(`/sidebar.json`·`/w/` Allow)이지만 대문·`/sidebar.json` 은 Cloudflare 403. 옛 순위 API(search.namu.wiki/api/ranking)는 2026-10 DNS 에서 사라졌고 현재 위젯은 서명 헤더·암호화 응답이라(공개 오픈소스 namu-trending README) 재현 = 접근 제한 우회 → 하지 않음. 헤드리스 브라우저 수집은 Cloudflare 차단 회피에 해당해 쓰지 않는다. 비활성 유지 · StartHub 화면은 「현재 인기검색어를 불러올 수 없어요」 |
 
 ## Supabase DB 스키마
@@ -259,7 +259,7 @@ TTL 없이 남아있는 stale 데이터이므로 `updated_at` 기준으로 최�
 
 | 컬럼 | 타입 | 설명 |
 |---|---|---|
-| source | text (PK) | `danawa` / `daum` / `daangn` / `nate` / `msn` / (`namuwiki`, 비활성) |
+| source | text (PK) | `daum` / `nate` / `msn` / (`danawa`·`daangn`·`namuwiki`, 비활성) |
 | keywords | jsonb | `[{keyword, url}, ...]` |
 | updated_at | timestamptz | 마지막 수집 시각 |
 

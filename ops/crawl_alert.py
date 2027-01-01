@@ -45,7 +45,7 @@ Supabase Dashboard 의 Healthy 표시는 쓰지 않는다 — 실제 저장 성�
 - 복구: 이번 수집·저장 성공 + 수집 전 마지막 저장이 90분 이상 지난 상태였다 → 1회.
   단 같은 실행이 실행 단위 RECOVERED(DB 저장 복구)를 보내면 생략한다 — DB 장애 뒤에는 모든
   source 가 90분 이상 공백으로 보이고, 그 원인은 이미 DB 복구 알림으로 전해진다.
-- 비활성 source(active=False · 다나와·나무위키 등 의도된 중단)는 keyword_sources 에 없어 대상이 아니다.
+- 비활성 source(active=False · 다나와·나무위키·당근 등 의도된 중단)는 keyword_sources 에 없어 대상이 아니다.
 - 마지막 저장 시각을 읽지 못했거나(prev_known=false) 행이 없으면(첫 수집) 판정하지 않는다.
 
 커뮤니티 사이트별 장시간 장애 알림(2026-12-22 · PARTIAL 이 오래 방치되지 않게):
