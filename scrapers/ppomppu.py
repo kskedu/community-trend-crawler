@@ -2,7 +2,7 @@ import logging
 from datetime import datetime
 from typing import List
 from bs4 import BeautifulSoup
-from scrapers.base import BaseScraper
+from scrapers.base import BaseScraper, post_image
 from scrapers.posted_at import first_posted_at, el_text
 from models import Post
 from config import MAX_POSTS_PER_SITE
@@ -35,7 +35,7 @@ class PpomppuScraper(BaseScraper):
                 image_url = None
                 if thumb:
                     src = thumb.get("src", "")
-                    image_url = ("https:" + src) if src.startswith("//") else src or None
+                    image_url = post_image(("https:" + src) if src.startswith("//") else src)
 
                 # 댓글수: span.list_comment2
                 comments = self._int(item.select_one("span.list_comment2"))

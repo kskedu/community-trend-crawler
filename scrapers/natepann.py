@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import List
 from urllib.parse import urljoin
 from bs4 import BeautifulSoup
-from scrapers.base import BaseScraper
+from scrapers.base import BaseScraper, post_image
 from models import Post
 
 logger = logging.getLogger(__name__)
@@ -61,9 +61,7 @@ class NatepannScraper(BaseScraper):
 
                 image_url = None
                 if og_count < OG_IMAGE_LIMIT:
-                    og = self.fetch_og_image(url)
-                    if og and "no_image" not in og:
-                        image_url = og
+                    image_url = post_image(self.fetch_og_image(url))
                     og_count += 1
 
                 posts.append(Post(
