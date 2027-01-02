@@ -31,9 +31,6 @@ class ClienScraper(BaseScraper):
                 href = link_el.get("href", "") if link_el else ""
                 url = href if href.startswith("http") else BASE_URL + href
 
-                img_el = item.select_one("img")
-                image_url = img_el.get("src") if img_el else None
-
                 upvotes = self._int(item.select_one(".list_recommend"))
                 comments = self._int(item.select_one(".list_reply .rSymph"))
                 views = self._int(item.select_one(".list_hit"))
@@ -44,7 +41,7 @@ class ClienScraper(BaseScraper):
                     title=title,
                     source_url=url,
                     source_site=self.site_id,
-                    image_url=image_url,
+                    image_url=None,   # 목록의 그림은 작성자 닉네임 그림뿐이다(글 사진 없음)
                     upvotes=upvotes,
                     comments=comments,
                     views=views,

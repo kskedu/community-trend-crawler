@@ -176,9 +176,9 @@ community-trend-crawler/
 
 | 사이트 | ID | 상태 | 비고 |
 |---|---|---|---|
-| 클리앙 | clien | ✅ | og:image |
+| 클리앙 | clien | ✅ | **썸네일 저장 안 함**(2027-01-01 · 목록의 그림은 작성자 닉네임 그림뿐) |
 | 루리웹 | ruliweb | ✅ | `/best/humor_only`(유머 베스트 · 상단 순위 `tr.best_top_row` + 목록 `tr.mode_list`, 같은 글 1회 · 주소 쿼리 제거). 2026-12 확인: 예전 `/best/board/300143` 은 일반 「유게 잡담」 목록으로 열려 끼워 넣은 베스트 3건뿐이었다(약 한 달 이상 0~3건) |
-| 뽐뿌 | ppomppu | ✅ | hot.php 전체 인기글 |
+| 뽐뿌 | ppomppu | ✅ | hot.php 전체 인기글 · 「이미지 없음」 그림은 저장하지 않는다(`scrapers/base.py` `post_image` — 웃긴대학·네이트판 공통) |
 | 엠팍 | mlbpark | ✅ | |
 | 보배드림 | bobaedream | ✅ | |
 | 인벤 | inven | ✅ | |

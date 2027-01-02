@@ -11,6 +11,14 @@ from scrapers.retry import error_kind, retry_wait
 
 logger = logging.getLogger(__name__)
 
+# 글 사진이 아닌 사이트 기본 그림 — 뽐뿌 「이미지 없음」 · 웃긴대학 「이미지 없음」 · 네이트판 로고(2027-01-01 운영 7일분에서 확인)
+DEFAULT_IMAGES = ("/noimage/", "no_image", "og-talk.png")
+
+
+def post_image(src: Optional[str]) -> Optional[str]:
+    """글 사진 주소만 돌려준다. 사이트 기본 그림이면 None — StartHub 카드는 그 자리에 사이트 첫 글자를 보여 준다."""
+    return None if not src or any(k in src for k in DEFAULT_IMAGES) else src
+
 
 class BaseScraper(ABC):
     site_id: str = ""
